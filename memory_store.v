@@ -31,6 +31,15 @@ pub fn new_memory_store() MemoryStore {
 	}
 }
 
+// capabilities reports full support: an in-memory row always has room for both
+// optional fields.
+pub fn (s &MemoryStore) capabilities() StoreCapabilities {
+	return StoreCapabilities{
+		expires_at: true
+		metadata:   true
+	}
+}
+
 // insert appends a row and assigns it the next id. The row's metadata is
 // copied, so a later change to the caller's map does not reach the store.
 pub fn (mut s MemoryStore) insert(t NewToken) ! {

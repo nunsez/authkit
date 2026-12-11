@@ -65,6 +65,20 @@ pub:
 	metadata         ?map[string]string
 }
 
+// StoreCapabilities reports which optional columns a store can persist. Reading,
+// listing and scoped deletion are part of the port, so they are not reported
+// here: every implementation supports them by definition.
+pub struct StoreCapabilities {
+pub:
+	// expires_at is false for a table that predates the column. The session and
+	// e-mail-token helpers then fall back to the configured window, and
+	// `update` refuses to patch it.
+	expires_at bool
+	// metadata is false for a table that predates the column. CSRF then fails
+	// closed, because a session without stored metadata has an empty token.
+	metadata bool
+}
+
 // TokenStore is the persistence port. Implementations only move rows around:
 // they never hash, compare or decide anything, so the same store works for any
 // database and for tests.
@@ -86,6 +100,9 @@ pub interface TokenStore {
 	// restricts the result. A user with no rows yields an empty list, not an
 	// error: absence is a value, as it is for find.
 	list(user_id string, context string) ![]Token
+	// capabilities reports which optional columns the backing table can persist,
+	// so an upper layer adapts instead of inferring support from empty values.
+	capabilities() StoreCapabilities
 mut:
 	insert(t NewToken) !
 	// update applies a patch to the row with this id and returns the new state. A

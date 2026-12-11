@@ -152,6 +152,24 @@ fn test_sqlite_store_delete_all_is_scoped_to_one_context() {
 	assert store.find(reset, reset_password_context)!.token != none, 'a rejected delete_all must not remove anything'
 }
 
+fn test_sqlite_store_reports_its_capabilities() {
+	mut store, _ := new_test_sqlite_store()!
+	fresh := store.capabilities()
+	assert fresh.expires_at, 'a fresh table must support expires_at'
+	assert fresh.metadata, 'a fresh table must support metadata'
+	db := sqlite.connect(':memory:')!
+	db.exec('CREATE TABLE legacy_tokens (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id TEXT NOT NULL,
+		token TEXT NOT NULL,
+		context TEXT NOT NULL,
+		inserted_at TEXT NOT NULL
+	);')!
+	legacy := new_sqlite_store(db, 'legacy_tokens')!.capabilities()
+	assert !legacy.expires_at, 'a legacy table must report a missing expires_at'
+	assert !legacy.metadata, 'a legacy table must report missing metadata'
+}
+
 fn test_sqlite_store_lists_a_users_rows_by_context() {
 	mut store, _ := new_test_sqlite_store()!
 	for context in [session_context, session_context, update_email_context] {

@@ -98,6 +98,13 @@ fn test_memory_store_delete_all_is_scoped_to_one_context() {
 	assert store.len() == 1, 'a rejected delete_all must not remove anything'
 }
 
+fn test_memory_store_reports_full_capabilities() {
+	store := new_test_store()
+	caps := store.capabilities()
+	assert caps.expires_at
+	assert caps.metadata
+}
+
 fn test_memory_store_lists_a_users_rows_by_context() {
 	mut store := new_test_store()
 	for context in [session_context, session_context, update_email_context] {

@@ -52,6 +52,15 @@ fn (mut s SqliteStore) probe() {
 	}
 }
 
+// capabilities reports the optional columns the probed table has. A table that
+// does not exist yet reports both, because create_table would create them.
+pub fn (s &SqliteStore) capabilities() StoreCapabilities {
+	return StoreCapabilities{
+		expires_at: s.has_column('expires_at')
+		metadata:   s.has_column('metadata')
+	}
+}
+
 // has_column reports whether the table has a column. A store whose table does not
 // exist yet assumes the full schema, so a missing table surfaces as an SQL error
 // instead of silently dropping expires_at.

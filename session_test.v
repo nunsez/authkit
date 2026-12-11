@@ -304,6 +304,10 @@ pub fn (s &FailingStore) list(user_id string, context string) ![]Token {
 	})
 }
 
+pub fn (s &FailingStore) capabilities() StoreCapabilities {
+	return StoreCapabilities{}
+}
+
 pub fn (mut s FailingStore) insert(t NewToken) ! {
 	return IError(Error{
 		kind: .store_failure

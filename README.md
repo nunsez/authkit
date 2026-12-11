@@ -77,6 +77,7 @@ pub:
 pub interface TokenStore {
 	find(value string, context string) !MaybeToken
 	list(user_id string, context string) ![]Token
+	capabilities() StoreCapabilities
 mut:
 	insert(t NewToken) !
 	update(id int, patch TokenPatch) !MaybeToken
@@ -113,6 +114,22 @@ one key reads the row first. Patching an id that no longer exists returns
 `MaybeToken{}` — absence is a value here too, not an error. The SQLite adapter
 refuses a patch that names a column the table does not have instead of dropping
 the write.
+
+`capabilities()` reports the optional columns the backing table can persist, so
+an upper layer adapts instead of inferring support from empty values:
+
+```v
+pub struct StoreCapabilities {
+pub:
+	expires_at bool
+	metadata   bool
+}
+```
+
+A store pointed at a table created before `expires_at` or `metadata` reports the
+missing column as false; a table that does not exist yet reports both, because
+`create_table` would create them. Reading, listing and scoped deletion are part
+of the port, so they are not capabilities — every implementation supports them.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the
