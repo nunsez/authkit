@@ -190,10 +190,11 @@ pub fn (mut s Sessions) end(raw_token string) ! {
 	s.store.delete(hash_token(raw), session_context)!
 }
 
-// revoke_all ends every session of a user. Call it after a password change and
-// the account is logged out everywhere.
+// revoke_all ends every session of a user and leaves their other tokens alone:
+// a pending password reset or e-mail change survives a "log out everywhere" and a
+// password change.
 pub fn (mut s Sessions) revoke_all(user_id string) ! {
-	s.store.delete_all(user_id)!
+	s.store.delete_all(user_id, session_context)!
 }
 
 // is_fresh reports whether a session authenticated within `minutes`, which is

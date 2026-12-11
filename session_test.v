@@ -158,6 +158,12 @@ fn test_end_is_idempotent() {
 
 fn test_revoke_all_ends_every_session_of_a_user() {
 	mut store := new_test_store()
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       'pending-reset'
+		context:     reset_password_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
 	mut port := TokenStore(store)
 	mut sessions := new_test_sessions(mut port, default_session_config, new_test_time(0))
 	first := sessions.start('1')!
@@ -167,6 +173,7 @@ fn test_revoke_all_ends_every_session_of_a_user() {
 	assert miss_of(mut sessions, first.renewed_token) == .unknown
 	assert miss_of(mut sessions, second.renewed_token) == .unknown
 	assert lookup(mut sessions, other.renewed_token).found()
+	assert store.find('pending-reset', reset_password_context)!.token != none, 'revoking sessions killed a pending reset token'
 }
 
 fn test_fresh_reflects_the_sudo_window() {
@@ -309,7 +316,7 @@ pub fn (mut s FailingStore) delete(value string, context string) ! {
 	})
 }
 
-pub fn (mut s FailingStore) delete_all(user_id string) ! {
+pub fn (mut s FailingStore) delete_all(user_id string, context string) ! {
 	return IError(Error{
 		kind: .store_failure
 	})

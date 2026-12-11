@@ -121,9 +121,35 @@ fn test_sqlite_store_delete_and_delete_all() {
 	})!
 	store.delete(first, session_context)!
 	assert store.find(first, session_context)!.token == none
-	store.delete_all('1')!
+	store.delete_all('1', login_context)!
 	assert store.find(second, login_context)!.token == none
 	assert store.find(first, session_context)!.token == none
+}
+
+fn test_sqlite_store_delete_all_is_scoped_to_one_context() {
+	// "Log out everywhere" must not kill a pending reset or e-mail-change token.
+	mut store, _ := new_test_sqlite_store()!
+	reset := hash_token(random_token()!)
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       hash_token(random_token()!)
+		context:     session_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       reset
+		context:     reset_password_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	store.delete_all('1', session_context)!
+	assert store.find(reset, reset_password_context)!.token != none, 'a reset token was revoked with the sessions'
+	if _ := store.delete_all('1', '') {
+		assert false, 'an empty context must be rejected'
+	} else {
+		assert kind_of(err) == .wrong_context
+	}
+	assert store.find(reset, reset_password_context)!.token != none, 'a rejected delete_all must not remove anything'
 }
 
 fn test_sqlite_store_lists_a_users_rows_by_context() {
@@ -359,7 +385,7 @@ fn test_string_ids_work_on_an_integer_column() {
 	})!
 	found := store.find(value, session_context)!.token or { panic('row not found') }
 	assert found.user_id == '42'
-	store.delete_all('42')!
+	store.delete_all('42', session_context)!
 	assert store.find(value, session_context)!.token == none
 }
 

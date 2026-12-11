@@ -77,7 +77,11 @@ pub interface TokenStore {
 mut:
 	insert(t NewToken) !
 	delete(value string, context string) !
-	delete_all(user_id string) !
+	// delete_all removes a user's rows in one context and leaves the rest alone,
+	// so revoking sessions keeps a pending reset or e-mail-change token. The
+	// context is required: an empty one would silently wipe every flow, which is
+	// the failure this method exists to avoid.
+	delete_all(user_id string, context string) !
 	// delete_expired removes rows whose expiry is older than `before`. A row
 	// with a recorded expires_at compares that value, a row without one compares
 	// inserted_at, so implementations must treat a missing expiry as "expired at
@@ -89,4 +93,15 @@ mut:
 // opt_str converts an empty SQL text value into none.
 fn opt_str(s string) ?string {
 	return if s == '' { none } else { s }
+}
+
+// require_context rejects an empty context for an operation that writes, so a
+// missing argument can never widen the operation to every flow.
+fn require_context(context string, operation string) ! {
+	if context == '' {
+		return IError(Error{
+			kind:   .wrong_context
+			detail: '${operation} requires a context'
+		})
+	}
 }

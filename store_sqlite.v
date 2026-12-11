@@ -182,11 +182,14 @@ pub fn (mut s SqliteStore) delete(value string, context string) ! {
 	]) or { return failure(err) }
 }
 
-// delete_all removes every row of a user, across all contexts.
-pub fn (mut s SqliteStore) delete_all(user_id string) ! {
-	s.db.exec_param_many('DELETE FROM ${s.table} WHERE user_id = ?;', [user_id]) or {
-		return failure(err)
-	}
+// delete_all removes a user's rows in one context and leaves the rest alone. An
+// empty context is rejected, because it would silently wipe every flow.
+pub fn (mut s SqliteStore) delete_all(user_id string, context string) ! {
+	require_context(context, 'delete_all')!
+	s.db.exec_param_many('DELETE FROM ${s.table} WHERE user_id = ? AND context = ?;', [
+		user_id,
+		context,
+	]) or { return failure(err) }
 }
 
 // delete_expired removes rows that expired before `before`. A row without a

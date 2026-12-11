@@ -129,7 +129,7 @@ pub fn (mut s FailingEmailStore) delete(value string, context string) ! {
 	})
 }
 
-pub fn (mut s FailingEmailStore) delete_all(user_id string) ! {
+pub fn (mut s FailingEmailStore) delete_all(user_id string, context string) ! {
 	return IError(Error{
 		kind: .store_failure
 	})

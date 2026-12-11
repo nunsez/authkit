@@ -113,15 +113,17 @@ pub fn (mut s MemoryStore) delete(value string, context string) ! {
 	s.state.rows = kept
 }
 
-// delete_all removes every row of a user, across all contexts.
-pub fn (mut s MemoryStore) delete_all(user_id string) ! {
+// delete_all removes a user's rows in one context and leaves the rest alone. An
+// empty context is rejected, because it would silently wipe every flow.
+pub fn (mut s MemoryStore) delete_all(user_id string, context string) ! {
+	require_context(context, 'delete_all')!
 	s.state.mu.lock()
 	defer {
 		s.state.mu.unlock()
 	}
 	mut kept := []Token{cap: s.state.rows.len}
 	for row in s.state.rows {
-		if row.user_id == user_id {
+		if row.user_id == user_id && row.context == context {
 			continue
 		}
 		kept << row

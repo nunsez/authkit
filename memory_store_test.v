@@ -67,8 +67,35 @@ fn test_memory_store_delete_and_delete_all() {
 	store.delete(first, session_context)!
 	assert store.find(first, session_context)!.token == none
 	assert store.len() == 2
-	store.delete_all('1')!
+	store.delete_all('1', login_context)!
 	assert store.len() == 1
+}
+
+fn test_memory_store_delete_all_is_scoped_to_one_context() {
+	// "Log out everywhere" must not kill a pending reset or e-mail-change token.
+	mut store := new_test_store()
+	reset := hash_token(random_token()!)
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       hash_token(random_token()!)
+		context:     session_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       reset
+		context:     reset_password_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	store.delete_all('1', session_context)!
+	assert store.find(reset, reset_password_context)!.token != none, 'a reset token was revoked with the sessions'
+	assert store.len() == 1
+	if _ := store.delete_all('1', '') {
+		assert false, 'an empty context must be rejected'
+	} else {
+		assert kind_of(err) == .wrong_context
+	}
+	assert store.len() == 1, 'a rejected delete_all must not remove anything'
 }
 
 fn test_memory_store_lists_a_users_rows_by_context() {
@@ -153,7 +180,7 @@ fn test_memory_store_is_shared_through_the_interface() {
 		inserted_at: now_iso(new_test_time(0))
 	})!
 	assert store.len() == 1
-	port.delete_all('3')!
+	port.delete_all('3', session_context)!
 	assert store.len() == 0
 }
 

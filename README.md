@@ -80,7 +80,7 @@ pub interface TokenStore {
 mut:
 	insert(t NewToken) !
 	delete(value string, context string) !
-	delete_all(user_id string) !
+	delete_all(user_id string, context string) !
 	delete_expired(before string) !
 }
 ```
@@ -88,6 +88,11 @@ mut:
 `list` returns a user's rows newest first; an empty context matches every
 context, so an "active sessions / devices" view filters by
 `authkit.session_context` while an admin view passes `''`.
+
+`delete_all` requires a context and refuses an empty one. Revoking a user's
+sessions must not kill a pending password reset or e-mail change, so the scope
+is always explicit — a missing argument would silently widen the delete to every
+flow. `Sessions.revoke_all` passes `session_context`.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the
