@@ -38,12 +38,9 @@ jobs:
         with:
           version: ${{ env.V_VERSION }}
           cache: true
-      - name: Install libpq (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libpq-dev
-      - name: Install libpq (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libpq
+      # No libpq here on purpose: the gate skips the pg_store tests when it is
+      # missing, and the postgres job below runs them for real on Linux. That
+      # keeps the two-OS matrix from installing a package on every run.
       - run: v run make.vsh check
         timeout-minutes: 3
 
