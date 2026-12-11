@@ -11,6 +11,7 @@ pub enum ErrorKind {
 	empty_password
 	password_too_short
 	password_too_long
+	password_breached
 	password_mismatch
 	store_failure
 }

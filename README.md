@@ -11,6 +11,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | --- | --- |
 | Password hashing | `new_argon2_hasher`, `Hasher.hash`, `Hasher.verify`, `Argon2Hasher.needs_rehash` |
 | Credential check | `authenticate`, `Credential` |
+| Password policy | `validate_password`, `PasswordPolicy` |
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
 | Storage | `TokenStore`, `new_sqlite_store`, `new_memory_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
@@ -252,6 +253,30 @@ if hasher.needs_rehash(user.hashed_password or { '' }) {
 	update_password_hash(mut tx.db, user.id, hasher.hash(password)!)!
 }
 ```
+
+## Password policy
+
+`validate_password` is the length check every application writes, plus an
+optional breach port. It returns the first failure as an `ErrorKind` and never
+puts the password in the detail, so the error is safe to log:
+
+```v
+policy := authkit.PasswordPolicy{
+	min_length:   12
+	breach_check: fn (password string) !bool {
+		return breach_service.is_known(password)
+	}
+}
+authkit.validate_password(password, policy) or {
+	// map kind_of(err) to a message; a port failure is .unknown, not a password
+}
+```
+
+Lengths count runes, not bytes, so a non-ASCII password is not accepted on its
+byte length. The breach hook is a port: an error it returns is propagated, so an
+unreachable service is an outage the caller handles, not a rejected password.
+Composition rules are deliberately absent — they are the application's policy
+and they push users towards predictable substitutions.
 
 ## Sessions
 
