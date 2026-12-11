@@ -16,6 +16,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Storage | `TokenStore`, `new_sqlite_store`, `new_memory_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
+| Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
 | CSRF | `SessionState.csrf_token`, `csrf_verify` |
 | Errors | `Error`, `ErrorKind`, `kind_of`, `code_of` |
 
@@ -447,6 +448,36 @@ if !token.matches_email(user.email) {
 `sent_to` is bound to the token, so a link mailed to an old address stops
 working after an address change. `consume_email_token` deletes the row in the
 same call, which is what makes magic links and reset links single use.
+
+## Remember me
+
+A persistent token is separate from the session cookie, so "remember me" does
+not extend the session's lifetime: the session still expires on schedule, and
+the persistent token only lets the application issue a fresh one later. It lives
+in its own context, so revoking sessions or a pending reset link leaves it alone
+and vice versa.
+
+```v
+// after a successful login, if the user ticked the box
+remember := authkit.issue_remember_token(mut store, user.id.str(), time.now(),
+	authkit.default_remember_config)!
+ctx.set_cookie(name: 'remember', value: remember.token, http_only: true,
+	same_site: .same_site_lax_mode, max_age: 30 * 24 * 60 * 60)
+
+// on a request with no session but a remember cookie
+user_id := authkit.consume_remember_token(mut store, cookie, time.now(),
+	authkit.default_remember_config) or { return anonymous() }
+state := sessions.start(user_id)!
+remembered := authkit.issue_remember_token(mut store, user_id, time.now(),
+	authkit.default_remember_config)!
+// write the rotated value back; the consumed one is dead
+```
+
+Consumption is single use: the row is deleted in the same call, so a stolen
+cookie stops working after the owner's next visit. `revoke_remember_tokens`
+deletes every persistent token of a user; call it next to `Sessions.revoke_all`
+after a password change. The lifetime is recorded at issue, like every other
+token in this package.
 
 ## Tokens
 

@@ -81,38 +81,8 @@ pub fn consume_email_token(mut store TokenStore, raw_token string, cfg EmailToke
 }
 
 fn resolve_email_token(mut store TokenStore, raw_token string, cfg EmailTokenConfig, now time.Time, consume bool) !EmailToken {
-	raw := decode_token(raw_token) or {
-		return IError(Error{
-			kind: .invalid_token
-		})
-	}
-	value := hash_token(raw)
-	token := store.find(value, cfg.context)!.token or {
-		return IError(Error{
-			kind: .invalid_token
-		})
-	}
-	inserted := parse_timestamp(token.inserted_at) or {
-		return IError(Error{
-			kind: .invalid_token
-		})
-	}
-	// A recorded expiry wins; a row written before the field existed keeps the
-	// configured window.
-	expires_at := token.expires_at or { now_iso(inserted.add_seconds(cfg.validity_minutes * 60)) }
-	expires := parse_timestamp(expires_at) or {
-		return IError(Error{
-			kind: .invalid_token
-		})
-	}
-	if expires.unix() <= now.unix() {
-		return IError(Error{
-			kind: .expired_token
-		})
-	}
-	if consume {
-		store.delete(value, cfg.context)!
-	}
+	token := resolve_scoped_token(mut store, raw_token, cfg.context, cfg.validity_minutes, now,
+		consume)!
 	return EmailToken{
 		user_id: token.user_id
 		sent_to: token.sent_to or { '' }
