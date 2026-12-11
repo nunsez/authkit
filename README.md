@@ -192,7 +192,9 @@ false; a table that does not exist yet reports every field, because
 with `.unsupported_schema` when `sent_to` is missing, an API key when `metadata`
 is missing, and a session without `authenticated_at` reports `fresh` as false.
 Reading, listing and scoped deletion are part of the port, so they are not
-capabilities — every implementation supports them.
+capabilities — every implementation supports them. A consumer that requires a
+column should check `capabilities()` at startup and refuse to serve rather than
+discover a silent fallback on the first request.
 
 ### Growing the port
 
@@ -513,6 +515,11 @@ guard, where the token travels and how the rejection is rendered are the
 application's decisions, and the same policy differs between a server-rendered
 form and a JSON client. A token is not rotated on a timer, only with the session
 it belongs to, so a form stays valid for as long as the session behind it does.
+
+This token is session-bound by design. A form rendered before login has no
+session row to carry it, so anonymous CSRF protection — a token bound to its own
+cookie — stays in the application; `secure_compare` is the only primitive this
+package provides for it.
 
 Storing the token rather than deriving it is a measured choice
 (`env AUTHKIT_BENCH=1 v -prod -stats test csrf_bench_test.v`, three runs,
