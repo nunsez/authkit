@@ -11,8 +11,9 @@ defines the non-goals. This file is the process.
 
 - V 0.5.3 or newer (`v version`).
 - No dependencies. Every package imports only the V standard library: the root uses
-  `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`, `encoding.base64`, `json2`,
-  `strconv`, `sync`, `time`, plus `os` in tests; `sqlstore` adds `authkit` and `json2`;
+  `crypto.argon2`, `crypto.hmac`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`,
+  `encoding.base64`, `json2`, `strconv`, `sync`, `time`, plus `os` in tests; `sqlstore` adds
+  `authkit` and `json2`;
   `sqlite_store` adds `db.sqlite`, and `pg_store` adds `db.pg` and `strconv`. `db.pg` links libpq,
   so building `pg_store` needs the libpq development package (`brew install libpq`,
   `libpq-dev`). A new dependency needs the author's decision before any code is written.

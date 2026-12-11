@@ -19,7 +19,7 @@ Two interfaces (`Hasher`, `TokenStore`), an optional breach-lookup callback and 
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
 | Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
 | API keys | `issue_api_key`, `verify_api_key`, `revoke_api_key`, `revoke_api_keys` |
-| CSRF | `SessionState.csrf_token`, `csrf_verify` |
+| CSRF | `SessionState.csrf_token`, `csrf_verify`, `csrf_mint`, `csrf_check` |
 | Secret comparison | `secure_compare` |
 | Errors | `Error`, `ErrorKind`, `kind_of`, `code_of`, `wrap`, `Wrapped` |
 
@@ -518,8 +518,33 @@ it belongs to, so a form stays valid for as long as the session behind it does.
 
 This token is session-bound by design. A form rendered before login has no
 session row to carry it, so anonymous CSRF protection — a token bound to its own
-cookie — stays in the application; `secure_compare` is the only primitive this
-package provides for it.
+cookie — stays in the application. `csrf_mint` and `csrf_check` below are the
+stateless primitives for that case.
+
+For that anonymous case, `csrf_mint` and `csrf_check` provide a stateless
+double-submit pair. `csrf_mint` returns a signed, expiring value; the application
+stores it in its own cookie and embeds the same value in the form. `csrf_check`
+verifies the signature, the expiry and that the submitted value equals the
+cookie, so a token minted for another browser is rejected:
+
+```v
+secret := app.secret_key_base // at least 32 random bytes
+
+token := authkit.csrf_mint(secret, 30, time.now())!
+ctx.set_cookie(name: 'csrf', value: token, http_only: true, secure: true,
+	same_site: .same_site_lax_mode, max_age: 30 * 60)
+
+// an unsafe request
+submitted := ctx.req.header_custom('X-CSRF-Token')
+if !authkit.csrf_check(secret, submitted, ctx.req.cookie('csrf'), time.now()) {
+	return ctx.fail(status: 403, message: 'invalid csrf token')
+}
+```
+
+The cookie must be `HttpOnly`, `Secure` and host-only, with `SameSite=Lax` or
+stricter. The signature gives expiry and integrity; the cookie comparison is what
+binds the token to the browser. A signature check without it would accept a
+token the attacker minted for their own browser.
 
 Storing the token rather than deriving it is a measured choice
 (`env AUTHKIT_BENCH=1 v -prod -stats test csrf_bench_test.v`, three runs,
@@ -676,6 +701,8 @@ correct: add a factory and run it against the new adapter before trusting it.
 - Single-use e-mail tokens with per-context isolation and expiry.
 - Session rotation invalidates a stolen cookie at the owner's next request.
 - CSRF tokens are random per session, compared in constant time and fail closed
-  when the store did not persist them.
+  when the store did not persist them. Stateless tokens from `csrf_mint` are
+  HMAC-signed, expiring and checked in constant time against both the signature
+  and the caller's cookie.
 - Rate limiting and lockout are the application's job: they need shared state the
   library cannot assume.

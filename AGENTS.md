@@ -61,10 +61,10 @@ than copying it here.
 - **Two interfaces, one callback port.** `Hasher` (password hashing), `TokenStore` (persistence)
   and `PasswordPolicy.breach_check` are the only extension points. Policy lives above them,
   storage below: a store never hashes, compares or decides.
-- **vlib only.** The root imports `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`,
-  `encoding.base64`, `json2`, `strconv`, `sync`, `time` and, in tests, `os`; `sqlstore` adds
-  `authkit` and `json2`; `sqlite_store` adds `db.sqlite`; `pg_store` adds `db.pg` and `strconv`. A
-  new dependency needs the author's decision first.
+- **vlib only.** The root imports `crypto.argon2`, `crypto.hmac`, `crypto.rand`, `crypto.sha256`,
+  `crypto.subtle`, `encoding.base64`, `json2`, `strconv`, `sync`, `time` and, in tests, `os`;
+  `sqlstore` adds `authkit` and `json2`; `sqlite_store` adds `db.sqlite`; `pg_store` adds
+  `db.pg` and `strconv`. A new dependency needs the author's decision first.
 - **Two channels, never merged.** A failure the caller must handle is an `Error` carrying an
   `ErrorKind`; absence is a value — `SessionLookup.miss` (`SessionMiss`), `MaybeToken.token`,
   `MaybeCredential.credential` or `MaybeUserId.user_id` being none. A malformed, expired or
