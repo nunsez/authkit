@@ -17,6 +17,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
 | Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
+| API keys | `issue_api_key`, `verify_api_key`, `revoke_api_key`, `revoke_api_keys` |
 | CSRF | `SessionState.csrf_token`, `csrf_verify` |
 | Errors | `Error`, `ErrorKind`, `kind_of`, `code_of` |
 
@@ -478,6 +479,31 @@ cookie stops working after the owner's next visit. `revoke_remember_tokens`
 deletes every persistent token of a user; call it next to `Sessions.revoke_all`
 after a password change. The lifetime is recorded at issue, like every other
 token in this package.
+
+## API keys
+
+An API key is a token in its own context with a scope list in `metadata`. Only
+the digest is persisted, so the raw key is shown once and a leaked table exposes
+nothing usable:
+
+```v
+issued := authkit.issue_api_key(mut store, user.id.str(), ['read', 'write'],
+	time.now(), authkit.default_api_key_config)!
+show_once(issued.token)
+
+// on a request that carries a key
+key := authkit.verify_api_key(mut store, header_value, time.now(),
+	authkit.default_api_key_config) or { return unauthorized() }
+if 'write' !in key.scopes {
+	return forbidden()
+}
+```
+
+Scopes are opaque strings: this package carries them and never decides what they
+mean, so authorization stays above the boundary. A key is reusable until it is
+revoked or expires; `revoke_api_key` kills one, `revoke_api_keys` kills all of a
+user's. A store that did not persist metadata yields no scopes, which denies
+rather than grants.
 
 ## Tokens
 
