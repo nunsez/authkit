@@ -310,6 +310,12 @@ pub fn (mut s FailingStore) insert(t NewToken) ! {
 	})
 }
 
+pub fn (mut s FailingStore) update(id int, patch TokenPatch) !MaybeToken {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
 pub fn (mut s FailingStore) delete(value string, context string) ! {
 	return IError(Error{
 		kind: .store_failure

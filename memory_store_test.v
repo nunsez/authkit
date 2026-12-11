@@ -147,6 +147,44 @@ fn test_memory_store_lists_newest_first() {
 	assert rows[1].value == first
 }
 
+fn test_memory_store_update_changes_only_the_patched_fields() {
+	mut store := new_test_store()
+	value := hash_token(random_token()!)
+	store.insert(NewToken{
+		user_id:          '1'
+		value:            value
+		context:          session_context
+		authenticated_at: now_iso(new_test_time(0))
+		inserted_at:      now_iso(new_test_time(0))
+		expires_at:       now_iso(new_test_time(1))
+		metadata:         {
+			'ip': '127.0.0.1'
+		}
+	})!
+	row := store.find(value, session_context)!.token or { panic('row not found') }
+	updated := store.update(row.id, TokenPatch{
+		expires_at: now_iso(new_test_time(48))
+		metadata:   {
+			'last_seen': '2026-01-02T00:00:00.000000Z'
+		}
+	})!.token or { panic('row not found after update') }
+	assert updated.id == row.id
+	assert updated.expires_at or { '' } == now_iso(new_test_time(48))
+	assert updated.authenticated_at or { '' } == now_iso(new_test_time(0)), 'an unpatched field changed'
+	assert updated.metadata['last_seen'] != '', 'the patched metadata was lost'
+	assert 'ip' !in updated.metadata, 'metadata must be replaced, not merged'
+}
+
+fn test_memory_store_update_reports_a_missing_row() {
+	mut store := new_test_store()
+	missing := store.update(999, TokenPatch{
+		expires_at: now_iso(new_test_time(1))
+	})!
+	assert missing.token == none, 'a missing id must yield none, not an error'
+	unchanged := store.update(999, TokenPatch{})!
+	assert unchanged.token == none
+}
+
 fn test_memory_store_delete_expired() {
 	mut store := new_test_store()
 	old := hash_token(random_token()!)

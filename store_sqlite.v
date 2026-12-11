@@ -139,6 +139,64 @@ pub fn (mut s SqliteStore) insert(t NewToken) ! {
 		VALUES (${placeholders.join(', ')});', values) or { return failure(err) }
 }
 
+// update applies a patch to a row and returns its new state. A patch that names
+// a column the table does not have is an error rather than a silent drop, so a
+// store pointed at an old table reports the mismatch instead of losing the write.
+pub fn (mut s SqliteStore) update(id int, patch TokenPatch) !MaybeToken {
+	mut assignments := []string{}
+	mut values := []string{}
+	if value := patch.expires_at {
+		if !s.has_column('expires_at') {
+			return missing_column(s.table, 'expires_at')
+		}
+		assignments << 'expires_at = ?'
+		values << value
+	}
+	if value := patch.authenticated_at {
+		if !s.has_column('authenticated_at') {
+			return missing_column(s.table, 'authenticated_at')
+		}
+		assignments << 'authenticated_at = ?'
+		values << value
+	}
+	if value := patch.metadata {
+		if !s.has_column('metadata') {
+			return missing_column(s.table, 'metadata')
+		}
+		assignments << 'metadata = ?'
+		values << json2.encode(value)
+	}
+	if assignments.len == 0 {
+		return s.find_by_id(id)!
+	}
+	values << id.str()
+	s.db.exec_param_many('UPDATE ${s.table} SET ${assignments.join(', ')} WHERE id = ?;', values) or {
+		return failure(err)
+	}
+	return s.find_by_id(id)!
+}
+
+// find_by_id returns the row with this id. An update reads it back, so the caller
+// sees the stored state rather than the patch it asked for.
+fn (s &SqliteStore) find_by_id(id int) !MaybeToken {
+	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE id = ? LIMIT 1;', [
+		id.str(),
+	]) or { return failure(err) }
+	if rows.len == 0 {
+		return MaybeToken{}
+	}
+	return MaybeToken{
+		token: token_from_row(rows[0])
+	}
+}
+
+fn missing_column(table string, column string) IError {
+	return IError(Error{
+		kind:   .store_failure
+		detail: 'table "${table}" has no ${column} column'
+	})
+}
+
 // find returns the row for a digest and a context, or an empty `MaybeToken` when
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.

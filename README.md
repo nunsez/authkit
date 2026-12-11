@@ -79,6 +79,7 @@ pub interface TokenStore {
 	list(user_id string, context string) ![]Token
 mut:
 	insert(t NewToken) !
+	update(id int, patch TokenPatch) !MaybeToken
 	delete(value string, context string) !
 	delete_all(user_id string, context string) !
 	delete_expired(before string) !
@@ -93,6 +94,25 @@ context, so an "active sessions / devices" view filters by
 sessions must not kill a pending password reset or e-mail change, so the scope
 is always explicit — a missing argument would silently widen the delete to every
 flow. `Sessions.revoke_all` passes `session_context`.
+
+`update` patches a row in place, which is what sliding expiry and last-seen
+metadata need — no delete-and-insert, so the row keeps its id:
+
+```v
+pub struct TokenPatch {
+pub:
+	expires_at       ?string
+	authenticated_at ?string
+	metadata         ?map[string]string
+}
+```
+
+A field that is none is left alone; a field that is set replaces the stored
+value, and `metadata` is replaced rather than merged, so a caller that patches
+one key reads the row first. Patching an id that no longer exists returns
+`MaybeToken{}` — absence is a value here too, not an error. The SQLite adapter
+refuses a patch that names a column the table does not have instead of dropping
+the write.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the

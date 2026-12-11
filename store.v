@@ -53,6 +53,18 @@ pub:
 	metadata         map[string]string
 }
 
+// TokenPatch carries the fields an update may change. A field that is none is
+// left as it is; a field that is set replaces the stored value. Clearing a
+// column back to none is not supported: a patch that cannot distinguish "leave"
+// from "clear" would silently erase data, so a caller that needs it deletes the
+// row and inserts it again.
+pub struct TokenPatch {
+pub:
+	expires_at       ?string
+	authenticated_at ?string
+	metadata         ?map[string]string
+}
+
 // TokenStore is the persistence port. Implementations only move rows around:
 // they never hash, compare or decide anything, so the same store works for any
 // database and for tests.
@@ -76,6 +88,11 @@ pub interface TokenStore {
 	list(user_id string, context string) ![]Token
 mut:
 	insert(t NewToken) !
+	// update applies a patch to the row with this id and returns the new state. A
+	// missing id is none, not an error: patching a row that was revoked meanwhile
+	// is ordinary traffic. `metadata` replaces the stored map rather than merging
+	// it, so a caller that patches one key reads the row first.
+	update(id int, patch TokenPatch) !MaybeToken
 	delete(value string, context string) !
 	// delete_all removes a user's rows in one context and leaves the rest alone,
 	// so revoking sessions keeps a pending reset or e-mail-change token. The

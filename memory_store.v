@@ -52,6 +52,34 @@ pub fn (mut s MemoryStore) insert(t NewToken) ! {
 	}
 }
 
+// update applies a patch to a row and returns its new state. A missing id is
+// none, not an error.
+pub fn (mut s MemoryStore) update(id int, patch TokenPatch) !MaybeToken {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	for i, row in s.state.rows {
+		if row.id != id {
+			continue
+		}
+		expires_at := patch.expires_at or { row.expires_at or { '' } }
+		authenticated_at := patch.authenticated_at or { row.authenticated_at or { '' } }
+		metadata := (patch.metadata or { row.metadata }).clone()
+		updated := Token{
+			...row
+			expires_at:       opt_str(expires_at)
+			authenticated_at: opt_str(authenticated_at)
+			metadata:         metadata
+		}
+		s.state.rows[i] = updated
+		return MaybeToken{
+			token: updated
+		}
+	}
+	return MaybeToken{}
+}
+
 // find returns a copy of the row, including a copy of its metadata, so a caller
 // cannot reach into the store's own state.
 pub fn (s &MemoryStore) find(value string, context string) !MaybeToken {

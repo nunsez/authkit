@@ -123,6 +123,12 @@ pub fn (mut s FailingEmailStore) insert(t NewToken) ! {
 	})
 }
 
+pub fn (mut s FailingEmailStore) update(id int, patch TokenPatch) !MaybeToken {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
 pub fn (mut s FailingEmailStore) delete(value string, context string) ! {
 	return IError(Error{
 		kind: .store_failure
