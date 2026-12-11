@@ -271,6 +271,15 @@ pub fn (mut s PgStore) delete_all(user_id string, context string) ! {
 	]) or { return sqlstore.failure(err) }
 }
 
+// delete_all_contexts removes every row of a user, regardless of context. It is
+// the explicit "revoke everything" operation, so a scoped delete cannot widen by
+// accident.
+pub fn (mut s PgStore) delete_all_contexts(user_id string) ! {
+	s.exec_params('DELETE FROM ${s.table} WHERE user_id = $1;', [user_id]) or {
+		return sqlstore.failure(err)
+	}
+}
+
 // delete_expired removes rows that expired before `before`. A row without a
 // recorded expiry compares its inserted_at.
 pub fn (mut s PgStore) delete_expired(before string) ! {

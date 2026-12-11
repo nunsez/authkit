@@ -62,8 +62,9 @@ pub fn consume_remember_token(mut store TokenStore, raw_token string, cfg Rememb
 	return token.user_id
 }
 
-// revoke_remember_tokens deletes every persistent token of a user, which is what
-// a password change does alongside Sessions.revoke_all.
+// revoke_remember_tokens deletes every persistent token of a user. A password
+// change that must kill every flow calls TokenStore.delete_all_contexts instead;
+// this helper is for a scoped revocation that leaves sessions alone.
 pub fn revoke_remember_tokens(mut store TokenStore, user_id string) ! {
 	store.delete_all(user_id, remember_context)!
 }

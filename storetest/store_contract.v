@@ -34,6 +34,7 @@ pub fn run_store_contract(factory ContractStoreFactory) ! {
 	contract_update_reports_a_missing_row(factory)!
 	contract_delete_and_scoped_delete_all(factory)!
 	contract_delete_all_rejects_an_empty_context(factory)!
+	contract_delete_all_contexts(factory)!
 	contract_delete_expired_uses_the_recorded_expiry(factory)!
 	contract_reports_the_optional_columns(factory)!
 }
@@ -298,6 +299,32 @@ fn contract_delete_all_rejects_an_empty_context(factory ContractStoreFactory) ! 
 		assert authkit.kind_of(err) == .wrong_context
 	}
 	assert store.find(reset, authkit.reset_password_context)!.token != none, 'a rejected delete_all must not remove anything'
+}
+
+fn contract_delete_all_contexts(factory ContractStoreFactory) ! {
+	// A password change or an account wipe removes every flow, not one context.
+	mut store := factory()!
+	store.insert(authkit.NewToken{
+		user_id:     '1'
+		value:       authkit.hash_token(authkit.random_token()!)
+		context:     authkit.session_context
+		inserted_at: authkit.now_iso(new_test_time(0))
+	})!
+	store.insert(authkit.NewToken{
+		user_id:     '1'
+		value:       authkit.hash_token(authkit.random_token()!)
+		context:     authkit.login_context
+		inserted_at: authkit.now_iso(new_test_time(0))
+	})!
+	store.insert(authkit.NewToken{
+		user_id:     '2'
+		value:       authkit.hash_token(authkit.random_token()!)
+		context:     authkit.session_context
+		inserted_at: authkit.now_iso(new_test_time(0))
+	})!
+	store.delete_all_contexts('1')!
+	assert store.list('1', '')!.len == 0, 'delete_all_contexts left a row of the user'
+	assert store.list('2', '')!.len == 1, 'delete_all_contexts touched another user'
 }
 
 fn contract_delete_expired_uses_the_recorded_expiry(factory ContractStoreFactory) ! {

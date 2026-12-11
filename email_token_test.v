@@ -172,6 +172,12 @@ pub fn (mut s FailingEmailStore) delete_all(user_id string, context string) ! {
 	})
 }
 
+pub fn (mut s FailingEmailStore) delete_all_contexts(user_id string) ! {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
 pub fn (mut s FailingEmailStore) delete_expired(before string) ! {
 	return IError(Error{
 		kind: .store_failure

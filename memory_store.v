@@ -210,6 +210,24 @@ pub fn (mut s MemoryStore) delete_all(user_id string, context string) ! {
 	s.state.rows = kept
 }
 
+// delete_all_contexts removes every row of a user, regardless of context. It is
+// the explicit "revoke everything" operation, so a scoped delete cannot widen by
+// accident.
+pub fn (mut s MemoryStore) delete_all_contexts(user_id string) ! {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	mut kept := []Token{cap: s.state.rows.len}
+	for row in s.state.rows {
+		if row.user_id == user_id {
+			continue
+		}
+		kept << row
+	}
+	s.state.rows = kept
+}
+
 // delete_expired removes rows that expired before `before`. A row without a
 // recorded expiry compares its inserted_at.
 pub fn (mut s MemoryStore) delete_expired(before string) ! {

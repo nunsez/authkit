@@ -129,6 +129,7 @@ mut:
 	update(id int, patch TokenPatch) !MaybeToken
 	delete(value string, context string) !
 	delete_all(user_id string, context string) !
+	delete_all_contexts(user_id string) !
 	delete_expired(before string) !
 }
 ```
@@ -147,6 +148,11 @@ context, so an "active sessions / devices" view filters by
 sessions must not kill a pending password reset or e-mail change, so the scope
 is always explicit — a missing argument would silently widen the delete to every
 flow. `Sessions.revoke_all` passes `session_context`.
+
+`delete_all_contexts` is the explicit "revoke everything" operation: it removes
+all rows of a user across every flow. A password change or an account wipe uses
+it; the separate name keeps an empty context from widening a scoped delete by
+accident.
 
 `update` patches a row in place, which is what sliding expiry and last-seen
 metadata need — no delete-and-insert, so the row keeps its id:
@@ -197,7 +203,8 @@ assertion at every call site and let an adapter silently omit an operation; one
 that adding a method breaks every custom store, so port changes are batched into
 one release: the current batch carries `take`, the `!Token` result of `insert`,
 the four capability fields, and the earlier `list`, `update`, context-scoped
-`delete_all` and `capabilities`. A custom store is updated once per batch, not
+`delete_all`, `delete_all_contexts` and `capabilities`. A custom store is updated
+once per batch, not
 once per method.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
@@ -563,9 +570,9 @@ remembered := authkit.issue_remember_token(mut store, user_id,
 
 Consumption is single use: the row is deleted in the same call, so a stolen
 cookie stops working after the owner's next visit. `revoke_remember_tokens`
-deletes every persistent token of a user; call it next to `Sessions.revoke_all`
-after a password change. The lifetime is recorded at issue, like every other
-token in this package.
+deletes every persistent token of a user; a password change that must kill every
+flow calls `TokenStore.delete_all_contexts` instead. The lifetime is recorded at
+issue, like every other token in this package.
 
 ## API keys
 
@@ -638,6 +645,8 @@ needs the full interface once; the rest of the package is unchanged:
   leave the rest alone, and return `MaybeToken{}` for a missing id.
 - `delete_all(user_id string, context string) !` — the context is required;
   return `.wrong_context` for an empty one instead of deleting every flow.
+- `delete_all_contexts(user_id string) !` — remove every row of the user across
+  all contexts; this is the password-change and account-wipe operation.
 - `capabilities() StoreCapabilities` — report every optional column the backing
   table can persist: `expires_at`, `metadata`, `sent_to`, `authenticated_at`.
 

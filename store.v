@@ -132,6 +132,11 @@ mut:
 	// context is required: an empty one would silently wipe every flow, which is
 	// the failure this method exists to avoid.
 	delete_all(user_id string, context string) !
+	// delete_all_contexts removes every row of a user, regardless of context. It
+	// is the explicit "revoke everything" operation behind a password change or
+	// an account wipe; a scoped revocation uses delete_all instead. The separate
+	// name keeps an empty context from widening a delete by accident.
+	delete_all_contexts(user_id string) !
 	// delete_expired removes rows whose expiry is older than `before`. A row
 	// with a recorded expires_at compares that value, a row without one compares
 	// inserted_at, so implementations must treat a missing expiry as "expired at
