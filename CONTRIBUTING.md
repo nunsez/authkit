@@ -145,8 +145,9 @@ V has no `!?T`, so the option travels inside the result.
 - Never put user-facing text in an error. The application maps the kind.
 - Log with `err.msg()`, never `'${err}'`: `IError.str()` appends `; code: N` and ignores the
   concrete `str()`, so the line would depend on the code channel.
-- No panics on user input. The one panic in the tree is `generate_salt`, which has no error channel
-  and cannot return a salt — that is a programming/RNG failure, not input validation.
+- No panics on user input. The library itself has none: `generate_salt` returns a result, and a
+  store or RNG failure travels on the error channel. Test helpers may panic on an unexpected
+  failure; production code may not.
 - A library invariant is an explicit check that returns an error, never an `assert`: asserts are
   stripped in `-prod`. Tests are the exception.
 
@@ -154,15 +155,18 @@ V has no `!?T`, so the option travels inside the result.
 
 A change touching any of these needs a test that fails without it:
 
-- Only the SHA-256 digest of a token is persisted; no plaintext token reaches a store.
+- Only the SHA-256 digest of a token is persisted in `Token.value`; no raw bearer token reaches a
+  store. `metadata` is application data and may hold the CSRF token and API-key scopes.
 - `csrf_verify` is a constant-time comparison, and an empty expected value never matches, so a store
   that did not persist `metadata` fails closed.
 - `authenticate` and `Argon2Hasher.verify` always run the full derivation, so an unknown account and
   a wrong password cost the same time.
-- E-mail tokens are single use (`consume_email_token` deletes the row), scoped by context, and bound
-  to `sent_to`.
-- Session rotation deletes the old row and inserts a new one; the caller's unit of work makes the
-  pair atomic.
+- Single-use tokens are consumed with `TokenStore.take`, which removes and returns the row in one
+  operation; find-then-delete is a race, not a single-use guarantee. E-mail tokens are also scoped
+  by context and bound to `sent_to`.
+- Session rotation takes the old row and inserts a new one, preserving the authentication instant,
+  the absolute expiry and the application metadata. The caller's unit of work makes the pair
+  atomic.
 - Expiry is recorded at issue, not recomputed from the config at read time.
 - Randomness comes from `crypto.rand` only. Never `rand`, never a timestamp as entropy.
 

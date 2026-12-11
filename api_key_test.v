@@ -14,27 +14,26 @@ fn new_test_store() MemoryStore {
 
 fn test_api_key_roundtrips_its_scopes() {
 	mut store := new_test_store()
-	issued := issue_api_key(mut store, '42', ['read', 'write'], new_test_time(0),
-		default_api_key_config)!
-	verified := verify_api_key(mut store, issued.token, new_test_time(1), default_api_key_config)!
+	issued := issue_api_key(mut store, '42', ['read', 'write'], default_api_key_config, new_test_time(0))!
+	verified := verify_api_key(mut store, issued.token, default_api_key_config, new_test_time(1))!
 	assert verified.user_id == '42'
 	assert verified.scopes == ['read', 'write']
 }
 
 fn test_api_key_is_reusable() {
 	mut store := new_test_store()
-	issued := issue_api_key(mut store, '42', ['read'], new_test_time(0), default_api_key_config)!
-	first := verify_api_key(mut store, issued.token, new_test_time(1), default_api_key_config)!
-	second := verify_api_key(mut store, issued.token, new_test_time(2), default_api_key_config)!
+	issued := issue_api_key(mut store, '42', ['read'], default_api_key_config, new_test_time(0))!
+	first := verify_api_key(mut store, issued.token, default_api_key_config, new_test_time(1))!
+	second := verify_api_key(mut store, issued.token, default_api_key_config, new_test_time(2))!
 	assert first.user_id == second.user_id
 }
 
 fn test_revoked_api_key_fails() {
 	mut store := new_test_store()
-	issued := issue_api_key(mut store, '42', ['read'], new_test_time(0), default_api_key_config)!
+	issued := issue_api_key(mut store, '42', ['read'], default_api_key_config, new_test_time(0))!
 	revoke_api_key(mut store, issued.token)!
 	mut revoked := false
-	verify_api_key(mut store, issued.token, new_test_time(1), default_api_key_config) or {
+	verify_api_key(mut store, issued.token, default_api_key_config, new_test_time(1)) or {
 		revoked = true
 		assert kind_of(err) == .invalid_token
 	}
@@ -43,9 +42,9 @@ fn test_revoked_api_key_fails() {
 
 fn test_expired_api_key_fails() {
 	mut store := new_test_store()
-	issued := issue_api_key(mut store, '42', ['read'], new_test_time(0), default_api_key_config)!
+	issued := issue_api_key(mut store, '42', ['read'], default_api_key_config, new_test_time(0))!
 	mut expired := false
-	verify_api_key(mut store, issued.token, new_test_time(24 * 366), default_api_key_config) or {
+	verify_api_key(mut store, issued.token, default_api_key_config, new_test_time(24 * 366)) or {
 		expired = true
 		assert kind_of(err) == .expired_token
 	}
@@ -54,7 +53,7 @@ fn test_expired_api_key_fails() {
 
 fn test_api_key_is_persisted_as_a_digest_only() {
 	mut store := new_test_store()
-	issued := issue_api_key(mut store, '42', ['read'], new_test_time(0), default_api_key_config)!
+	issued := issue_api_key(mut store, '42', ['read'], default_api_key_config, new_test_time(0))!
 	rows := store.list('42', '')!
 	assert rows.len == 1
 	assert rows[0].value != issued.token, 'the raw key reached the store'
@@ -63,11 +62,11 @@ fn test_api_key_is_persisted_as_a_digest_only() {
 
 fn test_api_key_rejects_a_non_positive_lifetime() {
 	mut store := new_test_store()
-	if _ := issue_api_key(mut store, '42', ['read'], new_test_time(0), ApiKeyConfig{
+	if _ := issue_api_key(mut store, '42', ['read'], ApiKeyConfig{
 		validity_days: 0
-	}) {
+	}, new_test_time(0)) {
 		assert false, 'a non-positive lifetime was accepted'
 	} else {
-		assert kind_of(err) == .wrong_context
+		assert kind_of(err) == .invalid_config
 	}
 }

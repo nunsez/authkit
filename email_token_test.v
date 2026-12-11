@@ -80,6 +80,27 @@ fn test_issue_email_token_requires_a_context() {
 	assert false, 'a token was issued without a context: ${issued.token}'
 }
 
+fn test_issue_email_token_rejects_a_non_positive_lifetime() {
+	mut store := new_test_store()
+	if _ := issue_email_token(mut store, '42', 'user@example.com', EmailTokenConfig{
+		context:          login_context
+		validity_minutes: 0
+	}, new_test_time(0)) {
+		assert false, 'a non-positive lifetime was accepted'
+	} else {
+		assert kind_of(err) == .invalid_config
+	}
+}
+
+fn test_issue_email_token_requires_a_sent_to_column() {
+	mut store := FailingEmailStore{}
+	if _ := issue_email_token(mut store, '42', 'user@example.com', login_token_config, new_test_time(0)) {
+		assert false, 'a store without sent_to accepted an e-mail token'
+	} else {
+		assert kind_of(err) == .unsupported_schema
+	}
+}
+
 fn test_email_tokens_do_not_leak_between_users() {
 	mut store := new_test_store()
 	first := issue_email_token(mut store, '1', 'first@example.com', login_token_config, new_test_time(0))!
@@ -121,7 +142,13 @@ pub fn (s &FailingEmailStore) capabilities() StoreCapabilities {
 	return StoreCapabilities{}
 }
 
-pub fn (mut s FailingEmailStore) insert(t NewToken) ! {
+pub fn (mut s FailingEmailStore) insert(t NewToken) !Token {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
+pub fn (mut s FailingEmailStore) take(value string, context string) !MaybeToken {
 	return IError(Error{
 		kind: .store_failure
 	})

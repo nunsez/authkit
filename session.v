@@ -19,6 +19,8 @@ pub:
 // SessionConfig controls session lifetime and the sudo window.
 pub struct SessionConfig {
 pub:
+	// validity_days is the absolute lifetime of a session, counted from the
+	// moment it was first issued. Rotation does not extend it.
 	validity_days int = 14
 	// reissue_after_days is the age at which a session token is rotated. Zero
 	// disables rotation.
@@ -34,9 +36,11 @@ pub:
 pub const default_session_config = SessionConfig{}
 
 // Session is an authenticated session. The raw token is never part of it: the
-// caller owns the cookie.
+// caller owns the cookie. `id` is the store row, so a caller can patch the row
+// it just read without a second lookup.
 pub struct Session {
 pub:
+	id               int
 	user_id          string
 	inserted_at      string
 	authenticated_at ?string
@@ -101,17 +105,39 @@ mut:
 }
 
 // new_sessions builds a facade that reads the system clock.
-pub fn new_sessions(mut store TokenStore, cfg SessionConfig) Sessions {
+pub fn new_sessions(mut store TokenStore, cfg SessionConfig) !Sessions {
 	return new_sessions_with_clock(mut store, cfg, time.now)
 }
 
 // new_sessions_with_clock builds a facade with an injected clock, which is what
 // tests and simulations use.
-pub fn new_sessions_with_clock(mut store TokenStore, cfg SessionConfig, clock fn () time.Time) Sessions {
+pub fn new_sessions_with_clock(mut store TokenStore, cfg SessionConfig, clock fn () time.Time) !Sessions {
+	validate_session_config(cfg)!
 	return Sessions{
 		cfg:   cfg
 		store: store
 		clock: clock
+	}
+}
+
+fn validate_session_config(cfg SessionConfig) ! {
+	if cfg.validity_days <= 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'SessionConfig.validity_days must be positive'
+		})
+	}
+	if cfg.reissue_after_days < 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'SessionConfig.reissue_after_days must not be negative'
+		})
+	}
+	if cfg.sudo_minutes < 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'SessionConfig.sudo_minutes must not be negative'
+		})
 	}
 }
 
@@ -120,34 +146,54 @@ pub fn new_sessions_with_clock(mut store TokenStore, cfg SessionConfig, clock fn
 // carries. The expiry is fixed here, so raising or lowering cfg.validity_days
 // later only affects sessions issued after the change.
 pub fn (mut s Sessions) start(user_id string) !SessionState {
-	state := s.issue(user_id)!
+	now := s.clock()
+	caps := s.store.capabilities()
+	expires_at := now_iso(now.add_days(s.cfg.validity_days))
+	auth_at := if caps.authenticated_at { opt_str(now_iso(now)) } else { ?string(none) }
+	state := s.issue(user_id, auth_at, expires_at, map[string]string{}, now)!
 	s.notify_start(user_id)
 	return state
 }
 
 // issue writes a new session row and returns its state. start and rotate share it
-// so that a rotation reports on_rotate rather than a second on_start.
-fn (mut s Sessions) issue(user_id string) !SessionState {
+// so that a rotation reports on_rotate rather than a second on_start. The caller
+// supplies the authentication instant and the absolute expiry, which is how a
+// rotation keeps the original session lifetime and sudo window.
+fn (mut s Sessions) issue(user_id string, authenticated_at ?string, expires_at string, base_metadata map[string]string, now time.Time) !SessionState {
+	caps := s.store.capabilities()
 	raw := random_token()!
-	csrf := encode_token(random_token()!)
-	now := s.clock()
-	stamp := now_iso(now)
-	expires_at := now_iso(now.add_days(s.cfg.validity_days))
-	s.store.insert(NewToken{
+	csrf := if caps.metadata { encode_token(random_token()!) } else { '' }
+	mut metadata := map[string]string{}
+	if caps.metadata {
+		metadata = base_metadata.clone()
+		for key, value in csrf_metadata(csrf) {
+			metadata[key] = value
+		}
+	}
+	mut expires_field := ?string(none)
+	if caps.expires_at {
+		expires_field = expires_at
+	}
+	mut auth_field := ?string(none)
+	if caps.authenticated_at {
+		auth_field = authenticated_at
+	}
+	stored := s.store.insert(NewToken{
 		user_id:          user_id
 		value:            hash_token(raw)
 		context:          session_context
-		authenticated_at: stamp
-		inserted_at:      stamp
-		expires_at:       expires_at
-		metadata:         csrf_metadata(csrf)
+		authenticated_at: auth_field
+		inserted_at:      now_iso(now)
+		expires_at:       expires_field
+		metadata:         metadata
 	}) or { return s.store_failed(err) }
 	return s.state(Session{
+		id:               stored.id
 		user_id:          user_id
-		inserted_at:      stamp
-		authenticated_at: stamp
+		inserted_at:      stored.inserted_at
+		authenticated_at: auth_field
 		expires_at:       expires_at
-	}, encode_token(raw), false, csrf)
+	}, encode_token(raw), false, csrf, now)
 }
 
 // validate resolves a raw cookie value to a live session. A malformed, expired
@@ -161,7 +207,13 @@ pub fn (mut s Sessions) validate(raw_token string) !SessionLookup {
 	if !state.renew_due {
 		return found
 	}
-	rotated := s.rotate(raw_token, state.session)!
+	rotated := s.rotate(raw_token) or {
+		match kind_of(err) {
+			.invalid_token { return SessionLookup{ miss: .unknown } }
+			.expired_token { return SessionLookup{ miss: .expired } }
+			else { return err }
+		}
+	}
 	return SessionLookup{
 		state: rotated
 	}
@@ -198,40 +250,58 @@ pub fn (mut s Sessions) validate_deferred(raw_token string) !SessionLookup {
 		return SessionLookup{ miss: .expired }
 	}
 	session := Session{
+		id:               token.id
 		user_id:          token.user_id
 		inserted_at:      token.inserted_at
 		authenticated_at: token.authenticated_at
 		expires_at:       expires_at
 	}
 	return SessionLookup{
-		state: s.state(session, '', s.needs_reissue(inserted, now), token.metadata[csrf_metadata_key] or { '' })
+		state: s.state(session, '', s.needs_reissue(inserted, now), token.metadata[csrf_metadata_key] or { '' },
+			now)
 	}
 }
 
 // rotate replaces the session behind a raw cookie value with a fresh one. The
-// old row is deleted first, so the caller's unit of work makes both steps atomic.
-pub fn (mut s Sessions) rotate(raw_token string, session Session) !SessionState {
+// old row is taken atomically, so a token that was revoked or already rotated
+// cannot be turned into a live session; the new row keeps the original
+// authentication instant, expiry and metadata. The caller's unit of work makes
+// the take and the insert atomic together.
+pub fn (mut s Sessions) rotate(raw_token string) !SessionState {
 	raw := decode_token(raw_token) or {
 		return IError(Error{
 			kind: .invalid_token
 		})
 	}
-	s.store.delete(hash_token(raw), session_context) or { return s.store_failed(err) }
-	state := s.issue(session.user_id)!
-	s.notify_rotate(session.user_id)
+	value := hash_token(raw)
+	taken := s.store.take(value, session_context) or { return s.store_failed(err) }
+	token := taken.token or {
+		return IError(Error{
+			kind: .invalid_token
+		})
+	}
+	now := s.clock()
+	inserted := parse_timestamp(token.inserted_at) or { return err }
+	expires_at := token.expires_at or { now_iso(inserted.add_days(s.cfg.validity_days)) }
+	expires := parse_timestamp(expires_at) or { return err }
+	if expires.unix() <= now.unix() {
+		return IError(Error{
+			kind: .expired_token
+		})
+	}
+	state := s.issue(token.user_id, token.authenticated_at, expires_at, token.metadata, now)!
+	s.notify_rotate(token.user_id)
 	return state
 }
 
 // end deletes the session behind a raw cookie value. Unknown values are ignored:
-// logging out must be idempotent. The row is read before it is deleted, because
-// on_end carries the user id; that is one extra lookup per logout, and only the
-// id it yields is used.
+// logging out must be idempotent. The row is taken atomically, so the observer
+// sees the user id of the row this call actually removed.
 pub fn (mut s Sessions) end(raw_token string) ! {
 	raw := decode_token(raw_token) or { return }
 	value := hash_token(raw)
-	found := s.store.find(value, session_context) or { return s.store_failed(err) }
-	s.store.delete(value, session_context) or { return s.store_failed(err) }
-	token := found.token or { return }
+	taken := s.store.take(value, session_context) or { return s.store_failed(err) }
+	token := taken.token or { return }
 	s.notify_end(token.user_id)
 }
 
@@ -247,9 +317,13 @@ pub fn (mut s Sessions) revoke_all(user_id string) ! {
 // the sudo check. `SessionState.fresh` already applies cfg.sudo_minutes; use
 // this for a different window.
 pub fn (s &Sessions) is_fresh(session Session, minutes int) bool {
+	return s.is_fresh_at(session, minutes, s.clock())
+}
+
+fn (s &Sessions) is_fresh_at(session Session, minutes int, now time.Time) bool {
 	stamp := session.authenticated_at or { return false }
 	auth_time := parse_timestamp(stamp) or { return false }
-	return auth_time.unix() > s.clock().unix() - i64(minutes) * 60
+	return auth_time.unix() > now.unix() - i64(minutes) * 60
 }
 
 // purge_expired drops expired rows. It is deliberately conservative: rows are
@@ -257,7 +331,8 @@ pub fn (s &Sessions) is_fresh(session Session, minutes int) bool {
 // that carries a longer explicit expiry is never dropped early. Applications run
 // it from whatever scheduler they already have.
 pub fn (mut s Sessions) purge_expired() ! {
-	oldest := s.clock().add_days(-s.cfg.validity_days)
+	now := s.clock()
+	oldest := now.add_days(-s.cfg.validity_days)
 	s.store.delete_expired(now_iso(oldest)) or { return s.store_failed(err) }
 }
 
@@ -294,14 +369,13 @@ fn (s &Sessions) store_failed(err IError) IError {
 	return err
 }
 
-fn (s &Sessions) state(session Session, renewed_token string, renew_due bool, csrf_token string) SessionState {
-	now := s.clock()
+fn (s &Sessions) state(session Session, renewed_token string, renew_due bool, csrf_token string, now time.Time) SessionState {
 	expires := parse_timestamp(session.expires_at) or { now }
 	remaining := expires.unix() - now.unix()
 	return SessionState{
 		session:         session
 		renewed_token:   renewed_token
-		fresh:           s.is_fresh(session, s.cfg.sudo_minutes)
+		fresh:           s.is_fresh_at(session, s.cfg.sudo_minutes, now)
 		expires_at:      session.expires_at
 		max_age_seconds: if remaining > 0 { int(remaining) } else { 0 }
 		csrf_token:      csrf_token

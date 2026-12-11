@@ -72,11 +72,13 @@ fn (mut s PgStore) probe() {
 }
 
 // capabilities reports the optional columns the probed table has. A table that
-// does not exist yet reports both, because create_table would create them.
+// does not exist yet reports every field, because create_table would create it.
 pub fn (s &PgStore) capabilities() authkit.StoreCapabilities {
 	return authkit.StoreCapabilities{
-		expires_at: s.has_column('expires_at')
-		metadata:   s.has_column('metadata')
+		expires_at:       s.has_column('expires_at')
+		metadata:         s.has_column('metadata')
+		sent_to:          s.has_column('sent_to')
+		authenticated_at: s.has_column('authenticated_at')
 	}
 }
 
@@ -109,10 +111,16 @@ fn (s &PgStore) select_list() []string {
 // valid_identifier keeps the configured table name from injecting SQL; the name
 // is configuration, not user input, but it is interpolated into every query.
 fn valid_identifier(name string) bool {
-	if name == '' || name.len > 63 {
+	// PostgreSQL folds an unquoted identifier to lower case, and the index names
+	// append a suffix to the table name, so a name has to be lower case and short
+	// enough to leave room for that suffix inside PostgreSQL's 63-byte limit.
+	if name == '' || name.len > 40 {
 		return false
 	}
 	for i, ch in name {
+		if ch >= `A` && ch <= `Z` {
+			return false
+		}
 		if ch.is_letter() || ch == `_` {
 			continue
 		}
@@ -157,8 +165,10 @@ pub fn (mut s PgStore) create_table() ! {
 }
 
 // insert writes a row, using only the columns the table has, so the store also
-// works against a table created before expires_at or metadata were added.
-pub fn (mut s PgStore) insert(t authkit.NewToken) ! {
+// works against a table created before expires_at or metadata were added. The
+// returned row carries the id PostgreSQL assigned to it.
+pub fn (mut s PgStore) insert(t authkit.NewToken) !authkit.Token {
+	cols := s.select_list()
 	mut columns := ['user_id', 'token', 'context', 'inserted_at']
 	mut values := [t.user_id, t.value, t.context, t.inserted_at]
 	if s.has_column('sent_to') {
@@ -177,9 +187,30 @@ pub fn (mut s PgStore) insert(t authkit.NewToken) ! {
 		columns << 'metadata'
 		values << json2.encode(t.metadata)
 	}
-	s.exec_params('INSERT INTO ${s.table}
+	rows := s.exec_params('INSERT INTO ${s.table}
 		(${columns.join(', ')})
-		VALUES (${placeholders(columns.len)});', values) or { return failure(err) }
+		VALUES (${placeholders(columns.len)}) RETURNING ${cols.join(', ')};', values) or {
+		return failure(err)
+	}
+	if rows.len == 0 {
+		return failure(error('insert returned no row'))
+	}
+	return token_from_row(rows[0], cols)
+}
+
+// take removes and returns the row for a digest and a context in one statement.
+// A missing row is none, not an error; two concurrent calls cannot both receive
+// the same row.
+pub fn (mut s PgStore) take(value string, context string) !authkit.MaybeToken {
+	cols := s.select_list()
+	rows := s.exec_params('DELETE FROM ${s.table} WHERE token = $1 AND context = $2 RETURNING ${cols.join(', ')};',
+		[value, context]) or { return failure(err) }
+	if rows.len == 0 {
+		return authkit.MaybeToken{}
+	}
+	return authkit.MaybeToken{
+		token: token_from_row(rows[0], cols)
+	}
 }
 
 // update applies a patch to a row and returns its new state. A patch that names
@@ -249,7 +280,7 @@ pub fn (s &PgStore) len() !int {
 	if rows.len == 0 {
 		return 0
 	}
-	return rows[0].val(0).int()
+	return int_value(rows[0].val(0))
 }
 
 // find returns the row for a digest and a context, or an empty `MaybeToken` when
@@ -310,10 +341,12 @@ pub fn (mut s PgStore) delete_all(user_id string, context string) ! {
 // recorded expiry compares its inserted_at.
 pub fn (mut s PgStore) delete_expired(before string) ! {
 	// A row without a recorded expiry expired when it was inserted.
-	s.exec_params('DELETE FROM ${s.table}
-		WHERE COALESCE(NULLIF(expires_at, \'\'), inserted_at) < $1;', [before]) or {
-		return failure(err)
+	query := if s.has_column('expires_at') {
+		'DELETE FROM ${s.table} WHERE COALESCE(NULLIF(expires_at, \'\'), inserted_at) < $1;'
+	} else {
+		'DELETE FROM ${s.table} WHERE inserted_at < $1;'
 	}
+	s.exec_params(query, [before]) or { return failure(err) }
 }
 
 // placeholders builds the `$1, $2, ...` list for an INSERT of n values.
@@ -325,28 +358,31 @@ fn placeholders(n int) string {
 	return out.join(', ')
 }
 
-// token_from_row reads a row in the order select_list produced it.
+// token_from_row reads a row selected with `cols`. The column-to-index map is
+// built once per row, so reading a field is a map lookup rather than a scan.
 fn token_from_row(row pg.Row, cols []string) authkit.Token {
+	mut index := map[string]int{}
+	for i, col in cols {
+		index[col] = i
+	}
 	return authkit.Token{
-		id:               int_value(value_at(row, cols, 'id'))
-		user_id:          value_at(row, cols, 'user_id')
-		value:            value_at(row, cols, 'token')
-		context:          value_at(row, cols, 'context')
-		sent_to:          opt_str(value_at(row, cols, 'sent_to'))
-		authenticated_at: opt_str(value_at(row, cols, 'authenticated_at'))
-		inserted_at:      value_at(row, cols, 'inserted_at')
-		expires_at:       opt_str(value_at(row, cols, 'expires_at'))
-		metadata:         decode_metadata(value_at(row, cols, 'metadata'))
+		id:               int_value(value_at(row, index, 'id'))
+		user_id:          value_at(row, index, 'user_id')
+		value:            value_at(row, index, 'token')
+		context:          value_at(row, index, 'context')
+		sent_to:          opt_str(value_at(row, index, 'sent_to'))
+		authenticated_at: opt_str(value_at(row, index, 'authenticated_at'))
+		inserted_at:      value_at(row, index, 'inserted_at')
+		expires_at:       opt_str(value_at(row, index, 'expires_at'))
+		metadata:         decode_metadata(value_at(row, index, 'metadata'))
 	}
 }
 
 // value_at reads the value of a named column from a row selected with `cols`,
 // yielding an empty string for a column the table does not have.
-fn value_at(row pg.Row, cols []string, name string) string {
-	for i, col in cols {
-		if col == name {
-			return row.val(i)
-		}
+fn value_at(row pg.Row, index map[string]int, name string) string {
+	if i := index[name] {
+		return row.val(i)
 	}
 	return ''
 }

@@ -14,7 +14,7 @@ fn main() {
 fn run() ! {
 	mut store := authkit.new_memory_store()
 	mut port := authkit.TokenStore(store)
-	mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)
+	mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)!
 
 	// Log in: the application owns the cookie, the package hands it the raw value.
 	state := sessions.start('42')!

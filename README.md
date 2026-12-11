@@ -5,7 +5,7 @@ applications. Part of the auth story, deliberately not all of it.
 
 ## What this is
 
-Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
+Two interfaces (`Hasher`, `TokenStore`), an optional breach-lookup callback and the logic that sits on top of them:
 
 | Concern | API |
 | --- | --- |
@@ -97,13 +97,16 @@ implementation; supply your own when existing data is bcrypt or PBKDF2:
 ```v
 pub interface Hasher {
 	hash(password string) !string
-	verify(verifier string, password string) bool
+	verify(verifier string, password string) !bool
 }
 ```
 
 `verify` with an empty verifier always returns false **after** running the full
 derivation. `Argon2Hasher` derives a decoy verifier from its own cost parameters
 at construction, so an unknown account and a wrong password take the same time.
+A failure that is not a password mismatch — an unreachable remote hasher, a
+broken key store — travels on the error channel, so the caller can answer with
+an outage instead of rejecting the password.
 
 `TokenStore` is the persistence port. It only moves rows; hashing and policy live
 above it, so the same code runs on SQLite, Postgres or memory. `find` is
@@ -121,13 +124,20 @@ pub interface TokenStore {
 	list(user_id string, context string) ![]Token
 	capabilities() StoreCapabilities
 mut:
-	insert(t NewToken) !
+	insert(t NewToken) !Token
+	take(value string, context string) !MaybeToken
 	update(id int, patch TokenPatch) !MaybeToken
 	delete(value string, context string) !
 	delete_all(user_id string, context string) !
 	delete_expired(before string) !
 }
 ```
+
+`insert` returns the stored row with the id the database assigned, so a caller
+does not need a second lookup to update what it just wrote. `take` is the atomic
+counterpart of `find`: it removes the row and returns it in one operation, so two
+concurrent consumers cannot both receive the same single-use token. A missing row
+is none, not an error.
 
 `list` returns a user's rows newest first; an empty context matches every
 context, so an "active sessions / devices" view filters by
@@ -163,15 +173,20 @@ an upper layer adapts instead of inferring support from empty values:
 ```v
 pub struct StoreCapabilities {
 pub:
-	expires_at bool
-	metadata   bool
+	expires_at       bool
+	metadata         bool
+	sent_to          bool
+	authenticated_at bool
 }
 ```
 
-A store pointed at a table created before `expires_at` or `metadata` reports the
-missing column as false; a table that does not exist yet reports both, because
-`create_table` would create them. Reading, listing and scoped deletion are part
-of the port, so they are not capabilities — every implementation supports them.
+A store pointed at a table created before one of these columns reports it as
+false; a table that does not exist yet reports every field, because
+`create_table` would create it. The helpers adapt: an e-mail token is refused
+with `.unsupported_schema` when `sent_to` is missing, an API key when `metadata`
+is missing, and a session without `authenticated_at` reports `fresh` as false.
+Reading, listing and scoped deletion are part of the port, so they are not
+capabilities — every implementation supports them.
 
 ### Growing the port
 
@@ -180,9 +195,10 @@ default methods, so a `ListableStore` or `UpdatableStore` would force a type
 assertion at every call site and let an adapter silently omit an operation; one
 `TokenStore` keeps every implementation complete by construction. The price is
 that adding a method breaks every custom store, so port changes are batched into
-one release — `0.3.0` carries `list`, `update`, the context argument of
-`delete_all` and `capabilities` together — and a custom store is updated once
-per batch, not once per method.
+one release: the current batch carries `take`, the `!Token` result of `insert`,
+the four capability fields, and the earlier `list`, `update`, context-scoped
+`delete_all` and `capabilities`. A custom store is updated once per batch, not
+once per method.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the
@@ -256,10 +272,11 @@ connection out for the duration of one query. The repository's own gate skips th
 PostgreSQL tests when libpq is missing, and skips them when `AUTHKIT_PG_DSN` is
 unset even where libpq is present.
 
-`Token` has two optional columns beyond the minimum: `expires_at` and
-`metadata` (whatever a custom store needs — ip, user agent). The SQLite adapter
-probes the table on construction and on `create_table`, then writes only the
-columns that exist, so it can be pointed at a table that predates either field.
+`Token` has four optional columns beyond the minimum: `sent_to`,
+`authenticated_at`, `expires_at` and `metadata` (whatever a custom store needs —
+ip, user agent, CSRF token, API-key scopes). The SQLite adapter probes the table
+on construction and on `create_table`, then writes only the columns that exist,
+so it can be pointed at a table that predates any of them.
 Reads of a missing column yield an empty value, and the session and e-mail-token
 helpers fall back to the configured window in that case.
 
@@ -282,18 +299,23 @@ the value as text; SQLite column affinity converts a stringified integer on an
 ## Credentials
 
 ```v
-id := authkit.authenticate(hasher, fn [mut tx] (email string) ?authkit.Credential {
-	user := find_user(mut tx.db, email) or { return none }
-	return authkit.Credential{
-		user_id:  user.id.str()
-		verifier: user.hashed_password
+result := authkit.authenticate(hasher, fn [mut tx] (email string) !authkit.MaybeCredential {
+	user := find_user(mut tx.db, email) or { return authkit.MaybeCredential{} }
+	return authkit.MaybeCredential{
+		credential: authkit.Credential{
+			user_id:  user.id.str()
+			verifier: user.hashed_password
+		}
 	}
-}, email, password) or { return bad_credentials() }
+}, email, password) or { return unavailable() }
+id := result.user_id or { return bad_credentials() }
 ```
 
 The lookup callback keeps the decoy rule inside the library: the hasher always
 runs, including for unknown addresses and password-less (magic-link) accounts, so
-the endpoint does not leak which accounts exist through its response time.
+the endpoint does not leak which accounts exist through its response time. A
+lookup that fails returns an error, not an empty `MaybeCredential`, so a database
+outage is never reported as a wrong password.
 
 When cost parameters are raised, upgrade stored verifiers after a successful
 login — that is the only moment the plaintext is available:
@@ -339,7 +361,7 @@ which is what an audit or a metric wants, and `found()` is the shorthand check:
 
 ```v
 mut port := authkit.TokenStore(store)
-mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)
+mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)!
 
 // login
 state := sessions.start(user.id.str())!
@@ -364,8 +386,8 @@ sessions.revoke_all(user.id.str())!
 
 `SessionState` fields:
 
-- `session` — `user_id` (a string, see below), `inserted_at`, `authenticated_at`;
-  never the raw token.
+- `session` — `id` (the store row), `user_id` (a string, see below),
+  `inserted_at`, `authenticated_at`, `expires_at`; never the raw token.
 - `renewed_token` — empty while the cookie is current, the new raw value when the
   session was rotated. `validate` rotates transparently at
   `reissue_after_days`, which invalidates a stolen cookie on the owner's next
@@ -382,6 +404,10 @@ sessions, and lowering it must not kill live ones. A store that cannot persist
 `expires_at` (a table with its own schema) falls back to
 `inserted_at + validity_days`.
 
+A rotation replaces the token, not the session: the new row keeps the original
+authentication instant, absolute expiry and application metadata, so it neither
+extends the lifetime nor reopens the sudo window.
+
 When the rotation has to be atomic with the application's own statements,
 `validate_deferred` reports `renew_due` instead of writing, and `rotate` performs
 it inside whatever unit of work the caller opened:
@@ -390,7 +416,7 @@ it inside whatever unit of work the caller opened:
 state := sessions.validate_deferred(cookie) or { return anonymous() }
 if state.renew_due {
 	mut unit := repo.write()!
-	rotated := sessions_in_unit.rotate(cookie, state.session)!
+	rotated := sessions_in_unit.rotate(cookie)!
 	unit.commit()!
 }
 ```
@@ -517,17 +543,17 @@ and vice versa.
 
 ```v
 // after a successful login, if the user ticked the box
-remember := authkit.issue_remember_token(mut store, user.id.str(), time.now(),
-	authkit.default_remember_config)!
+remember := authkit.issue_remember_token(mut store, user.id.str(),
+	authkit.default_remember_config, time.now())!
 ctx.set_cookie(name: 'remember', value: remember.token, http_only: true,
 	same_site: .same_site_lax_mode, max_age: 30 * 24 * 60 * 60)
 
 // on a request with no session but a remember cookie
-user_id := authkit.consume_remember_token(mut store, cookie, time.now(),
-	authkit.default_remember_config) or { return anonymous() }
+user_id := authkit.consume_remember_token(mut store, cookie,
+	authkit.default_remember_config, time.now()) or { return anonymous() }
 state := sessions.start(user_id)!
-remembered := authkit.issue_remember_token(mut store, user_id, time.now(),
-	authkit.default_remember_config)!
+remembered := authkit.issue_remember_token(mut store, user_id,
+	authkit.default_remember_config, time.now())!
 // write the rotated value back; the consumed one is dead
 ```
 
@@ -545,12 +571,12 @@ nothing usable:
 
 ```v
 issued := authkit.issue_api_key(mut store, user.id.str(), ['read', 'write'],
-	time.now(), authkit.default_api_key_config)!
+	authkit.default_api_key_config, time.now())!
 show_once(issued.token)
 
 // on a request that carries a key
-key := authkit.verify_api_key(mut store, header_value, time.now(),
-	authkit.default_api_key_config) or { return unauthorized() }
+key := authkit.verify_api_key(mut store, header_value,
+	authkit.default_api_key_config, time.now()) or { return unauthorized() }
 if 'write' !in key.scopes {
 	return forbidden()
 }
@@ -588,32 +614,38 @@ from the code, so it cannot drift from it.
 application-specific data goes into `metadata`, which needs no interface change.
 Anything else waits for 1.0.
 
-0.2.0 breaks two signatures on purpose, both to stop an outage from being
-reported as a bad password: `TokenStore.find` returns `!MaybeToken` instead of
-`?Token`, and `Sessions.validate`/`validate_deferred` return `!SessionLookup`
-instead of `?SessionState`.
+The current port breaks several signatures on purpose, all to stop an outage from
+being reported as a wrong password or a dead link: `TokenStore.find` returns
+`!MaybeToken` instead of `?Token`, `TokenStore.insert` returns `!Token` instead of
+`!`, `Sessions.validate`/`validate_deferred` return `!SessionLookup` instead of
+`?SessionState`, and `Hasher.verify` returns `!bool` instead of `bool`.
 
 ### Updating a custom store
 
-The port gained four members and one signature changed. A custom store needs
-them once; the rest of the package is unchanged:
+The port gained `take`, and `insert` now returns the stored row. A custom store
+needs the full interface once; the rest of the package is unchanged:
 
+- `insert(t NewToken) !Token` — store the row and return it with the assigned id.
+- `take(value string, context string) !MaybeToken` — remove and return the row in
+  one operation; return `MaybeToken{}` for a missing row.
 - `list(user_id string, context string) ![]Token` — return the user's rows newest
   first, and treat an empty context as "every context".
 - `update(id int, patch TokenPatch) !MaybeToken` — apply the fields that are set,
   leave the rest alone, and return `MaybeToken{}` for a missing id.
 - `delete_all(user_id string, context string) !` — the context is required;
   return `.wrong_context` for an empty one instead of deleting every flow.
-- `capabilities() StoreCapabilities` — report the optional columns the backing
-  table can persist.
+- `capabilities() StoreCapabilities` — report every optional column the backing
+  table can persist: `expires_at`, `metadata`, `sent_to`, `authenticated_at`.
 
-The shared contract suite in `store_contract_test.v` is the definition of
+The shared contract suite in `storetest/store_contract.v` is the definition of
 correct: add a factory and run it against the new adapter before trusting it.
 
 ## Security notes
 
 - Verifiers are Argon2id PHC strings, compatible with `argon2_elixir`.
-- Token digests only; no plaintext token ever reaches the database.
+- Token values are digests only; no raw session, link or API-key token reaches
+  the database. Session metadata may hold the CSRF token and API-key scopes,
+  which are not bearer credentials.
 - Uniform login timing through the decoy verifier and `authenticate`.
 - Single-use e-mail tokens with per-context isolation and expiry.
 - Session rotation invalidates a stolen cookie at the owner's next request.

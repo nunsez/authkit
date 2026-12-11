@@ -15,7 +15,7 @@ pub const api_key_scopes_key = 'scopes'
 pub struct ApiKeyConfig {
 pub:
 	// validity_days is how long the key lives. A non-positive value would make it
-	// expire immediately, so the constructor rejects one.
+	// expire immediately, so issue_api_key and verify_api_key reject one.
 	validity_days int = 365
 }
 
@@ -38,11 +38,17 @@ pub:
 // issue_api_key stores a key with its scopes and returns the raw value. Scopes
 // are opaque strings for the application; this package only carries them, so the
 // authorization decision stays above the boundary.
-pub fn issue_api_key(mut store TokenStore, user_id string, scopes []string, now time.Time, cfg ApiKeyConfig) !IssuedApiKey {
+pub fn issue_api_key(mut store TokenStore, user_id string, scopes []string, cfg ApiKeyConfig, now time.Time) !IssuedApiKey {
 	if cfg.validity_days <= 0 {
 		return IError(Error{
-			kind:   .wrong_context
+			kind:   .invalid_config
 			detail: 'ApiKeyConfig.validity_days must be positive'
+		})
+	}
+	if !store.capabilities().metadata {
+		return IError(Error{
+			kind:   .unsupported_schema
+			detail: 'the token table has no metadata column for scopes'
 		})
 	}
 	raw := random_token()!
@@ -65,7 +71,13 @@ pub fn issue_api_key(mut store TokenStore, user_id string, scopes []string, now 
 // It does not consume the key: an API key is reusable until it is revoked or
 // expires. A malformed, unknown, expired or revoked value is an ErrorKind, so a
 // caller can answer 401 without an `or` block for absence.
-pub fn verify_api_key(mut store TokenStore, raw_token string, now time.Time, cfg ApiKeyConfig) !ApiKey {
+pub fn verify_api_key(mut store TokenStore, raw_token string, cfg ApiKeyConfig, now time.Time) !ApiKey {
+	if cfg.validity_days <= 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'ApiKeyConfig.validity_days must be positive'
+		})
+	}
 	token := resolve_scoped_token(mut store, raw_token, api_key_context, cfg.validity_days * 24 * 60,
 		now, false)!
 	return ApiKey{

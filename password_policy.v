@@ -32,7 +32,7 @@ pub fn validate_password(password string, policy PasswordPolicy) ! {
 			kind: .empty_password
 		})
 	}
-	length := password.runes().len
+	length := password.len_utf8()
 	if policy.min_length > 0 && length < policy.min_length {
 		return IError(Error{
 			kind:   .password_too_short

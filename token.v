@@ -13,8 +13,8 @@ pub fn random_token() ![]u8 {
 }
 
 // generate_salt returns 16 cryptographically random bytes encoded as hexadecimal.
-pub fn generate_salt() string {
-	return (rand.bytes(16) or { panic(err) }).hex()
+pub fn generate_salt() !string {
+	return rand.bytes(16)!.hex()
 }
 
 // encode_token encodes raw bytes as unpadded base64url.

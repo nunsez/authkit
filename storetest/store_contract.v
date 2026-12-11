@@ -22,6 +22,9 @@ fn new_test_time(offset_hours i64) time.Time {
 
 pub fn run_store_contract(factory ContractStoreFactory) ! {
 	contract_insert_and_find(factory)!
+	contract_insert_returns_the_stored_row(factory)!
+	contract_insert_rejects_a_duplicate(factory)!
+	contract_take_consumes_the_row(factory)!
 	contract_scopes_lookups_by_context(factory)!
 	contract_keeps_sent_to(factory)!
 	contract_keeps_metadata(factory)!
@@ -38,7 +41,7 @@ pub fn run_store_contract(factory ContractStoreFactory) ! {
 fn contract_insert_and_find(factory ContractStoreFactory) ! {
 	mut store := factory()!
 	raw := authkit.random_token()!
-	store.insert(authkit.NewToken{
+	inserted := store.insert(authkit.NewToken{
 		user_id:          '7'
 		value:            authkit.hash_token(raw)
 		context:          authkit.session_context
@@ -48,11 +51,69 @@ fn contract_insert_and_find(factory ContractStoreFactory) ! {
 	found := store.find(authkit.hash_token(raw), authkit.session_context)!.token or {
 		panic('row not found')
 	}
+	assert inserted.id == found.id
 	assert found.user_id == '7'
 	assert found.context == authkit.session_context
 	assert found.sent_to == none
 	assert found.authenticated_at or { '' } == authkit.now_iso(new_test_time(0))
 	assert found.inserted_at == authkit.now_iso(new_test_time(0))
+}
+
+fn contract_insert_returns_the_stored_row(factory ContractStoreFactory) ! {
+	mut store := factory()!
+	raw := authkit.random_token()!
+	value := authkit.hash_token(raw)
+	inserted := store.insert(authkit.NewToken{
+		user_id:     '7'
+		value:       value
+		context:     authkit.session_context
+		sent_to:     'user@example.com'
+		inserted_at: authkit.now_iso(new_test_time(0))
+		metadata:    {
+			'ip': '127.0.0.1'
+		}
+	})!
+	assert inserted.id > 0, 'insert must return the assigned id'
+	assert inserted.user_id == '7'
+	assert inserted.value == value
+	assert inserted.context == authkit.session_context
+	assert inserted.sent_to or { '' } == 'user@example.com'
+	assert inserted.metadata['ip'] == '127.0.0.1'
+}
+
+fn contract_insert_rejects_a_duplicate(factory ContractStoreFactory) ! {
+	mut store := factory()!
+	value := authkit.hash_token(authkit.random_token()!)
+	token := authkit.NewToken{
+		user_id:     '7'
+		value:       value
+		context:     authkit.session_context
+		inserted_at: authkit.now_iso(new_test_time(0))
+	}
+	store.insert(token)!
+	if _ := store.insert(token) {
+		assert false, 'a duplicate digest in one context was accepted'
+	} else {
+		assert authkit.kind_of(err) == .store_failure
+	}
+}
+
+fn contract_take_consumes_the_row(factory ContractStoreFactory) ! {
+	mut store := factory()!
+	value := authkit.hash_token(authkit.random_token()!)
+	store.insert(authkit.NewToken{
+		user_id:     '7'
+		value:       value
+		context:     authkit.login_context
+		inserted_at: authkit.now_iso(new_test_time(0))
+	})!
+	taken := store.take(value, authkit.login_context)!.token or { panic('row not taken') }
+	assert taken.user_id == '7'
+	assert store.find(value, authkit.login_context)!.token == none, 'take must remove the row'
+	again := store.take(value, authkit.login_context)!
+	assert again.token == none, 'take must not return the same row twice'
+	missing := store.take(authkit.hash_token(authkit.random_token()!), authkit.login_context)!
+	assert missing.token == none, 'a missing row must yield none'
 }
 
 fn contract_scopes_lookups_by_context(factory ContractStoreFactory) ! {
@@ -262,4 +323,6 @@ fn contract_reports_the_optional_columns(factory ContractStoreFactory) ! {
 	caps := store.capabilities()
 	assert caps.expires_at, 'a full table must support expires_at'
 	assert caps.metadata, 'a full table must support metadata'
+	assert caps.sent_to, 'a full table must support sent_to'
+	assert caps.authenticated_at, 'a full table must support authenticated_at'
 }

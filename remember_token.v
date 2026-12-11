@@ -27,7 +27,13 @@ pub:
 
 // issue_remember_token stores a persistent token and returns the raw value. The
 // cookie is the caller's: this package never sees a header.
-pub fn issue_remember_token(mut store TokenStore, user_id string, now time.Time, cfg RememberConfig) !IssuedRememberToken {
+pub fn issue_remember_token(mut store TokenStore, user_id string, cfg RememberConfig, now time.Time) !IssuedRememberToken {
+	if cfg.validity_days <= 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'RememberConfig.validity_days must be positive'
+		})
+	}
 	raw := random_token()!
 	store.insert(NewToken{
 		user_id:     user_id
@@ -44,7 +50,13 @@ pub fn issue_remember_token(mut store TokenStore, user_id string, now time.Time,
 // consume_remember_token resolves a persistent token, deletes it and returns the
 // user id. It is single use by design: the caller starts a session and issues a
 // new token, so a stolen cookie stops working after the owner's next visit.
-pub fn consume_remember_token(mut store TokenStore, raw_token string, now time.Time, cfg RememberConfig) !string {
+pub fn consume_remember_token(mut store TokenStore, raw_token string, cfg RememberConfig, now time.Time) !string {
+	if cfg.validity_days <= 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'RememberConfig.validity_days must be positive'
+		})
+	}
 	token := resolve_scoped_token(mut store, raw_token, remember_context, cfg.validity_days * 24 * 60,
 		now, true)!
 	return token.user_id

@@ -11,52 +11,79 @@ fn new_test_credential_hasher() !Argon2Hasher {
 fn test_authenticate_accepts_matching_credentials() {
 	hasher := new_test_credential_hasher()!
 	verifier := hasher.hash('secret')!
-	id := authenticate(hasher, fn [verifier] (email string) ?Credential {
+	result := authenticate(hasher, fn [verifier] (email string) !MaybeCredential {
 		if email == 'user@example.com' {
-			return Credential{
-				user_id:  '7'
-				verifier: verifier
+			return MaybeCredential{
+				credential: Credential{
+					user_id:  '7'
+					verifier: verifier
+				}
 			}
 		}
-		return none
-	}, 'user@example.com', 'secret') or { panic('credentials rejected') }
+		return MaybeCredential{}
+	}, 'user@example.com', 'secret')!
+	id := result.user_id or { panic('credentials rejected') }
 	assert id == '7'
 }
 
 fn test_authenticate_rejects_a_wrong_password() {
 	hasher := new_test_credential_hasher()!
 	verifier := hasher.hash('secret')!
-	assert authenticate(hasher, fn [verifier] (email string) ?Credential {
-		return Credential{
-			user_id:  '7'
-			verifier: verifier
+	result := authenticate(hasher, fn [verifier] (email string) !MaybeCredential {
+		return MaybeCredential{
+			credential: Credential{
+				user_id:  '7'
+				verifier: verifier
+			}
 		}
-	}, 'user@example.com', 'wrong') == none
+	}, 'user@example.com', 'wrong')!
+	assert result.user_id == none
 }
 
 fn test_authenticate_rejects_unknown_accounts() {
 	// Uniform timing for unknown addresses is structural: authenticate has a
 	// single code path and always runs the hasher, including the none branch.
-	// Recording the call would need a mutable hasher, which the Hasher interface
-	// does not allow, so the decoy rule is covered by hasher_test instead.
 	hasher := new_test_credential_hasher()!
-	assert authenticate(hasher, fn (email string) ?Credential {
-		return none
-	}, 'nobody@example.com', 'secret') == none
+	result := authenticate(hasher, fn (email string) !MaybeCredential {
+		return MaybeCredential{}
+	}, 'nobody@example.com', 'secret')!
+	assert result.user_id == none
+}
+
+fn test_authenticate_reports_a_lookup_failure() {
+	// An outage must not look like a wrong password: the lookup error reaches
+	// the caller unchanged.
+	hasher := new_test_credential_hasher()!
+	if _ := authenticate(hasher, fn (email string) !MaybeCredential {
+		return IError(Error{
+			kind:   .store_failure
+			detail: 'connection closed'
+		})
+	}, 'user@example.com', 'secret') {
+		assert false, 'a lookup failure was accepted'
+	} else {
+		assert kind_of(err) == .store_failure
+	}
 }
 
 fn test_authenticate_rejects_accounts_without_a_password() {
 	// Magic-link-only accounts have no verifier; a password must never match.
 	hasher := new_test_credential_hasher()!
-	assert authenticate(hasher, fn (email string) ?Credential {
-		return Credential{
-			user_id: '7'
+	first := authenticate(hasher, fn (email string) !MaybeCredential {
+		return MaybeCredential{
+			credential: Credential{
+				user_id: '7'
+			}
 		}
-	}, 'user@example.com', 'anything') == none
-	assert authenticate(hasher, fn (email string) ?Credential {
-		return Credential{
-			user_id:  '7'
-			verifier: ''
+	}, 'user@example.com', 'anything')!
+	assert first.user_id == none
+	second := authenticate(hasher, fn (email string) !MaybeCredential {
+		return MaybeCredential{
+			credential: Credential{
+				user_id:  '7'
+				verifier: ''
+			}
 		}
-	}, 'user@example.com', '') == none
+	}, 'user@example.com', '')!
+	assert second.user_id == none
 }

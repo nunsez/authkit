@@ -10,6 +10,10 @@ fn new_test_hasher() !Argon2Hasher {
 	})
 }
 
+fn verify_ok(hasher Hasher, verifier string, password string) bool {
+	return hasher.verify(verifier, password) or { panic(err.msg()) }
+}
+
 fn test_token_roundtrip() {
 	raw := random_token()!
 	assert raw.len == token_bytes
@@ -39,8 +43,8 @@ fn test_hasher_roundtrip() {
 	hasher := new_test_hasher()!
 	verifier := hasher.hash('correct horse battery staple')!
 	assert verifier.starts_with('$argon2id$')
-	assert hasher.verify(verifier, 'correct horse battery staple')
-	assert !hasher.verify(verifier, 'wrong password')
+	assert verify_ok(hasher, verifier, 'correct horse battery staple')
+	assert !verify_ok(hasher, verifier, 'wrong password')
 }
 
 fn test_hasher_verifies_every_hash_with_a_fresh_salt() {
@@ -48,16 +52,16 @@ fn test_hasher_verifies_every_hash_with_a_fresh_salt() {
 	first := hasher.hash('same password')!
 	second := hasher.hash('same password')!
 	assert first != second
-	assert hasher.verify(first, 'same password')
-	assert hasher.verify(second, 'same password')
+	assert verify_ok(hasher, first, 'same password')
+	assert verify_ok(hasher, second, 'same password')
 }
 
 fn test_hasher_rejects_empty_verifier_and_empty_password() {
 	hasher := new_test_hasher()!
-	assert !hasher.verify('', 'any password')
-	assert !hasher.verify('', '')
+	assert !verify_ok(hasher, '', 'any password')
+	assert !verify_ok(hasher, '', '')
 	verifier := hasher.hash('secret')!
-	assert !hasher.verify(verifier, '')
+	assert !verify_ok(hasher, verifier, '')
 }
 
 fn test_hasher_decoy_uses_configured_params() {

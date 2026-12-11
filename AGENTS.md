@@ -55,27 +55,35 @@ than copying it here.
   only when a file pulls in a backend — a driver, a protocol. Give that file its own directory as
   a submodule that imports `authkit`. `storetest` is the exception in the other direction: it is
   a test-only package, imported by nobody, that runs the contract against every adapter.
-- **Two ports.** `Hasher` (password hashing) and `TokenStore` (persistence) are the only extension
-  points. Policy lives above them, storage below: a store never hashes, compares or decides.
+- **Two interfaces, one callback port.** `Hasher` (password hashing), `TokenStore` (persistence)
+  and `PasswordPolicy.breach_check` are the only extension points. Policy lives above them,
+  storage below: a store never hashes, compares or decides.
 - **vlib only.** The root imports `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`,
-  `encoding.base64`, `json2`, `sync`, `time` and, in tests, `os`; `sqlite_store` adds `db.sqlite`;
-  `pg_store` adds `db.pg` and `strconv`. A new dependency needs the author's decision first.
+  `encoding.base64`, `json2`, `strconv`, `sync`, `time` and, in tests, `os`; `sqlite_store` adds
+  `db.sqlite`; `pg_store` adds `db.pg`. A new dependency needs the author's decision first.
 - **Two channels, never merged.** A failure the caller must handle is an `Error` carrying an
-  `ErrorKind`; absence is a value — `SessionLookup.miss` (`SessionMiss`) or `MaybeToken.token`
-  being none. A malformed, expired or unknown cookie is normal traffic, not an error; `!` is
-  reserved for a store or derivation that could not answer. Folding one channel into the other is
-  a regression: it turns an outage into a wrong password or a silent logout.
-- **`find` returns `!MaybeToken`, not `?Token`.** V has no `!?T` — a return type is either an
-  option or a result — so the option travels inside the result. Do not "simplify" it.
-- **Digest-only persistence.** Only `hash_token`'s SHA-256 digest reaches the store; a raw token
-  never does. `Token.value` holds the digest.
+  `ErrorKind`; absence is a value — `SessionLookup.miss` (`SessionMiss`), `MaybeToken.token`,
+  `MaybeCredential.credential` or `MaybeUserId.user_id` being none. A malformed, expired or
+  unknown cookie is normal traffic, not an error; `!` is reserved for a store, lookup or
+  derivation that could not answer. Folding one channel into the other is a regression: it turns
+  an outage into a wrong password or a silent logout.
+- **`find` and `take` return `!MaybeToken`, not `?Token`.** V has no `!?T` — a return type is
+  either an option or a result — so the option travels inside the result. Do not "simplify" it.
+  `take` removes and returns the row in one operation; single-use flows must use it instead of
+  find-then-delete, which lets two consumers both succeed.
+- **`insert` returns `!Token`.** The returned row carries the assigned id, so a caller never has
+  to look up what it just wrote.
+- **Digest-only token values.** Only `hash_token`'s SHA-256 digest reaches `Token.value`; a raw
+  bearer token never does. `metadata` is ordinary application data and may hold the CSRF token
+  and API-key scopes, which are not bearer credentials.
 - **Expiry is fixed at issue.** `expires_at` is recorded when the token is created, never
   recomputed from the config at read time: raising `validity_days` must not resurrect old rows and
   lowering it must not kill live ones. A row without the column falls back to
   `inserted_at + window`.
 - **Uniform login timing.** `authenticate` runs the hasher even for an unknown address, and
   `Argon2Hasher` derives a decoy verifier at construction. Removing either leaks account existence
-  through response time.
+  through response time. `Hasher.verify` returns `!bool`; a lookup or hasher failure is an error,
+  never a wrong-password result.
 - **A store instance is one unit of work, one thread.** The `TokenStore` interface does not promise
   thread safety and an internal lock could not provide it: rotation spans a delete and an insert
   that must be atomic together. `MemoryStore` is the documented exception and keeps its own
@@ -109,8 +117,8 @@ Every item below was checked against V 0.5.3.
   production. Tests are the exception.
 - **Log an error with `err.msg()`.** `'${err}'` goes through `IError.str()`, which appends
   `; code: N` and ignores the concrete type, so the line would depend on the code channel.
-- **`kind_of` classifies by `err is Error`**, so a wrapper that does not unwrap reports `.unknown`.
-  Wrapping is a roadmap item (M2), not a free change.
+- **`kind_of` classifies by `err is Error` and unwraps `Wrapped` first**, so `wrap` keeps the
+  original kind and code. A new wrapper must unwrap too, or it reports `.unknown`.
 
 ## Debugging
 

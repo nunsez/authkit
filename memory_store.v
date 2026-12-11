@@ -31,34 +31,73 @@ pub fn new_memory_store() MemoryStore {
 	}
 }
 
-// capabilities reports full support: an in-memory row always has room for both
-// optional fields.
+// capabilities reports full support: an in-memory row always has room for every
+// optional field.
 pub fn (s &MemoryStore) capabilities() StoreCapabilities {
 	return StoreCapabilities{
-		expires_at: true
-		metadata:   true
+		expires_at:       true
+		metadata:         true
+		sent_to:          true
+		authenticated_at: true
 	}
 }
 
 // insert appends a row and assigns it the next id. The row's metadata is
-// copied, so a later change to the caller's map does not reach the store.
-pub fn (mut s MemoryStore) insert(t NewToken) ! {
+// copied, so a later change to the caller's map does not reach the store. An
+// empty optional value is stored as none, matching what the SQL adapters read
+// back, and a duplicate digest in the same context is rejected like the unique
+// index on a SQL table.
+pub fn (mut s MemoryStore) insert(t NewToken) !Token {
 	s.state.mu.lock()
 	defer {
 		s.state.mu.unlock()
 	}
+	for row in s.state.rows {
+		if row.value == t.value && row.context == t.context {
+			return IError(Error{
+				kind:   .store_failure
+				detail: 'duplicate token in context "${t.context}"'
+			})
+		}
+	}
 	s.state.next_id++
-	s.state.rows << Token{
+	token := Token{
 		id:               s.state.next_id
 		user_id:          t.user_id
 		value:            t.value
 		context:          t.context
-		sent_to:          t.sent_to
-		authenticated_at: t.authenticated_at
+		sent_to:          opt_str(t.sent_to or { '' })
+		authenticated_at: opt_str(t.authenticated_at or { '' })
 		inserted_at:      t.inserted_at
-		expires_at:       t.expires_at
-		metadata:         t.metadata.clone()
+		expires_at:       opt_str(t.expires_at or { '' })
+		metadata:         if t.metadata.len > 0 { t.metadata.clone() } else { map[string]string{} }
 	}
+	s.state.rows << token
+	return Token{
+		...token
+		metadata: token.metadata.clone()
+	}
+}
+
+// take removes and returns the row for a digest and a context. A missing row is
+// none, not an error; two concurrent calls cannot both receive the same row.
+pub fn (mut s MemoryStore) take(value string, context string) !MaybeToken {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	for i, row in s.state.rows {
+		if row.value == value && row.context == context {
+			s.state.rows.delete(i)
+			return MaybeToken{
+				token: Token{
+					...row
+					metadata: row.metadata.clone()
+				}
+			}
+		}
+	}
+	return MaybeToken{}
 }
 
 // update applies a patch to a row and returns its new state. A missing id is

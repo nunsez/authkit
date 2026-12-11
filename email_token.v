@@ -46,10 +46,11 @@ pub:
 // `sent_to` is bound to the token so a link cannot be replayed against a changed
 // address.
 pub fn issue_email_token(mut store TokenStore, user_id string, sent_to string, cfg EmailTokenConfig, now time.Time) !IssuedEmailToken {
-	if cfg.context == '' {
+	validate_email_config(cfg)!
+	if !store.capabilities().sent_to {
 		return IError(Error{
-			kind:   .wrong_context
-			detail: 'EmailTokenConfig.context is required'
+			kind:   .unsupported_schema
+			detail: 'the token table has no sent_to column'
 		})
 	}
 	raw := random_token()!
@@ -67,6 +68,21 @@ pub fn issue_email_token(mut store TokenStore, user_id string, sent_to string, c
 	}
 }
 
+fn validate_email_config(cfg EmailTokenConfig) ! {
+	if cfg.context == '' {
+		return IError(Error{
+			kind:   .wrong_context
+			detail: 'EmailTokenConfig.context is required'
+		})
+	}
+	if cfg.validity_minutes <= 0 {
+		return IError(Error{
+			kind:   .invalid_config
+			detail: 'EmailTokenConfig.validity_minutes must be positive'
+		})
+	}
+}
+
 // peek_email_token resolves a token without consuming it. Confirmation pages
 // need this: the user opens the link, sees who it is for, and only the form
 // submission consumes it.
@@ -81,6 +97,7 @@ pub fn consume_email_token(mut store TokenStore, raw_token string, cfg EmailToke
 }
 
 fn resolve_email_token(mut store TokenStore, raw_token string, cfg EmailTokenConfig, now time.Time, consume bool) !EmailToken {
+	validate_email_config(cfg)!
 	token := resolve_scoped_token(mut store, raw_token, cfg.context, cfg.validity_minutes, now,
 		consume)!
 	return EmailToken{

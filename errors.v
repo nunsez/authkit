@@ -14,6 +14,16 @@ pub enum ErrorKind {
 	password_too_long
 	password_breached
 	store_failure
+	// invalid_config reports a configuration value the library cannot use, such
+	// as a non-positive token lifetime. It is not user input and not an outage.
+	invalid_config
+	// invalid_timestamp reports a stored timestamp that does not parse. It is
+	// data corruption, so it travels on the error channel rather than as a miss.
+	invalid_timestamp
+	// unsupported_schema reports a store whose table cannot persist a field the
+	// requested operation requires, such as sent_to for an e-mail token or
+	// metadata for scopes. The store answered, it just cannot keep the data.
+	unsupported_schema
 }
 
 // Error is the only error type returned by this module.

@@ -55,11 +55,13 @@ fn (mut s SqliteStore) probe() {
 }
 
 // capabilities reports the optional columns the probed table has. A table that
-// does not exist yet reports both, because create_table would create them.
+// does not exist yet reports every field, because create_table would create it.
 pub fn (s &SqliteStore) capabilities() authkit.StoreCapabilities {
 	return authkit.StoreCapabilities{
-		expires_at: s.has_column('expires_at')
-		metadata:   s.has_column('metadata')
+		expires_at:       s.has_column('expires_at')
+		metadata:         s.has_column('metadata')
+		sent_to:          s.has_column('sent_to')
+		authenticated_at: s.has_column('authenticated_at')
 	}
 }
 
@@ -77,6 +79,9 @@ fn valid_identifier(name string) bool {
 		return false
 	}
 	for i, ch in name {
+		if ch >= `A` && ch <= `Z` {
+			return false
+		}
 		if ch.is_letter() || ch == `_` {
 			continue
 		}
@@ -122,8 +127,9 @@ pub fn (mut s SqliteStore) create_table() ! {
 }
 
 // insert writes a row, using only the columns the table has, so the store also
-// works against a table created before expires_at or metadata were added.
-pub fn (mut s SqliteStore) insert(t authkit.NewToken) ! {
+// works against a table created before expires_at or metadata were added. The
+// returned row carries the id SQLite assigned to it.
+pub fn (mut s SqliteStore) insert(t authkit.NewToken) !authkit.Token {
 	// Only the columns the table actually has are written, so a store also works
 	// against a table created before expires_at or metadata were added.
 	mut columns := ['user_id', 'token', 'context', 'inserted_at']
@@ -151,6 +157,43 @@ pub fn (mut s SqliteStore) insert(t authkit.NewToken) ! {
 	s.db.exec_param_many('INSERT INTO ${s.table}
 		(${columns.join(', ')})
 		VALUES (${placeholders.join(', ')});', values) or { return failure(err) }
+	return authkit.Token{
+		id:               int(s.db.last_insert_rowid())
+		user_id:          t.user_id
+		value:            t.value
+		context:          t.context
+		sent_to:          if s.has_column('sent_to') { opt_str(t.sent_to or { '' }) } else { none }
+		authenticated_at: if s.has_column('authenticated_at') {
+			opt_str(t.authenticated_at or { '' })
+		} else {
+			none
+		}
+		inserted_at:      t.inserted_at
+		expires_at:       if s.has_column('expires_at') {
+			opt_str(t.expires_at or { '' })
+		} else {
+			none
+		}
+		metadata:         if s.has_column('metadata') && t.metadata.len > 0 {
+			t.metadata.clone()
+		} else {
+			map[string]string{}
+		}
+	}
+}
+
+// take removes and returns the row for a digest and a context in one statement.
+// A missing row is none, not an error; two concurrent calls cannot both receive
+// the same row.
+pub fn (mut s SqliteStore) take(value string, context string) !authkit.MaybeToken {
+	rows := s.db.exec_param_many('DELETE FROM ${s.table} WHERE token = ? AND context = ? RETURNING *;',
+		[value, context]) or { return failure(err) }
+	if rows.len == 0 {
+		return authkit.MaybeToken{}
+	}
+	return authkit.MaybeToken{
+		token: token_from_row(rows[0])
+	}
 }
 
 // update applies a patch to a row and returns its new state. A patch that names
@@ -190,10 +233,30 @@ pub fn (mut s SqliteStore) update(id int, patch authkit.TokenPatch) !authkit.May
 	return s.find_by_id(id)!
 }
 
+// select_list names only the columns this table has, so a query does not fetch
+// columns the adapter ignores.
+fn (s &SqliteStore) select_list() []string {
+	mut columns := ['id', 'user_id', 'token', 'context', 'inserted_at']
+	if s.has_column('sent_to') {
+		columns << 'sent_to'
+	}
+	if s.has_column('authenticated_at') {
+		columns << 'authenticated_at'
+	}
+	if s.has_column('expires_at') {
+		columns << 'expires_at'
+	}
+	if s.has_column('metadata') {
+		columns << 'metadata'
+	}
+	return columns
+}
+
 // find_by_id returns the row with this id. An update reads it back, so the caller
 // sees the stored state rather than the patch it asked for.
 fn (s &SqliteStore) find_by_id(id int) !authkit.MaybeToken {
-	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE id = ? LIMIT 1;', [
+	cols := s.select_list()
+	rows := s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE id = ? LIMIT 1;', [
 		id.str(),
 	]) or { return failure(err) }
 	if rows.len == 0 {
@@ -226,7 +289,8 @@ pub fn (s &SqliteStore) len() !int {
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.
 pub fn (s &SqliteStore) find(value string, context string) !authkit.MaybeToken {
-	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE token = ? AND context = ? LIMIT 1;',
+	cols := s.select_list()
+	rows := s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE token = ? AND context = ? LIMIT 1;',
 		[value, context]) or { return failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
@@ -239,12 +303,13 @@ pub fn (s &SqliteStore) find(value string, context string) !authkit.MaybeToken {
 // list returns a user's rows, newest first. An empty context matches every
 // context, so the filter is optional rather than a separate query.
 pub fn (s &SqliteStore) list(user_id string, context string) ![]authkit.Token {
+	cols := s.select_list()
 	rows := if context == '' {
-		s.db.exec_param_many('SELECT * FROM ${s.table} WHERE user_id = ? ORDER BY id DESC;', [
+		s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE user_id = ? ORDER BY id DESC;', [
 			user_id,
 		]) or { return failure(err) }
 	} else {
-		s.db.exec_param_many('SELECT * FROM ${s.table}
+		s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table}
 			WHERE user_id = ? AND context = ? ORDER BY id DESC;', [user_id, context]) or {
 			return failure(err)
 		}
@@ -279,10 +344,12 @@ pub fn (mut s SqliteStore) delete_all(user_id string, context string) ! {
 // recorded expiry compares its inserted_at.
 pub fn (mut s SqliteStore) delete_expired(before string) ! {
 	// A row without a recorded expiry expired when it was inserted.
-	s.db.exec_param_many('DELETE FROM ${s.table}
-		WHERE COALESCE(NULLIF(expires_at, \'\'), inserted_at) < ?;', [before]) or {
-		return failure(err)
+	query := if s.has_column('expires_at') {
+		"DELETE FROM ${s.table} WHERE COALESCE(NULLIF(expires_at, ''), inserted_at) < ?;"
+	} else {
+		'DELETE FROM ${s.table} WHERE inserted_at < ?;'
 	}
+	s.db.exec_param_many(query, [before]) or { return failure(err) }
 }
 
 fn token_from_row(row driver.Row) authkit.Token {

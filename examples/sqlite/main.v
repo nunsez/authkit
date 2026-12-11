@@ -22,7 +22,7 @@ fn run() ! {
 	mut store := sqlite_store.new_store(db, '')!
 	store.create_table()!
 	mut port := authkit.TokenStore(store)
-	mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)
+	mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)!
 
 	first := sessions.start('42')!
 	sessions.start('42')!

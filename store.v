@@ -76,8 +76,16 @@ pub:
 	// `update` refuses to patch it.
 	expires_at bool
 	// metadata is false for a table that predates the column. CSRF then fails
-	// closed, because a session without stored metadata has an empty token.
+	// closed, because a session without stored metadata has an empty token, and
+	// an API key cannot carry scopes.
 	metadata bool
+	// sent_to is false for a table that predates the column. Issuing an e-mail
+	// token then fails with unsupported_schema instead of silently dropping the
+	// address the link is bound to.
+	sent_to bool
+	// authenticated_at is false for a table that predates the column. A session
+	// then reports fresh as false, so the sudo window fails closed.
+	authenticated_at bool
 }
 
 // TokenStore is the persistence port. Implementations only move rows around:
@@ -105,7 +113,14 @@ pub interface TokenStore {
 	// so an upper layer adapts instead of inferring support from empty values.
 	capabilities() StoreCapabilities
 mut:
-	insert(t NewToken) !
+	// insert stores a row and returns it with its assigned id, so a caller does
+	// not need a second lookup to update the row it just wrote.
+	insert(t NewToken) !Token
+	// take removes the row for a digest and a context and returns it. It is the
+	// atomic primitive behind single-use e-mail, remember-me and session tokens:
+	// a missing row is none, not an error, and two concurrent calls cannot both
+	// receive the same row.
+	take(value string, context string) !MaybeToken
 	// update applies a patch to the row with this id and returns the new state. A
 	// missing id is none, not an error: patching a row that was revoked meanwhile
 	// is ordinary traffic. `metadata` replaces the stored map rather than merging

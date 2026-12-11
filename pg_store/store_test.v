@@ -112,7 +112,8 @@ fn test_defaults_and_rejects_unsafe_table_names() {
 		return
 	}
 	mut db := pg.connect_with_conninfo(os.getenv(dsn_env), pg.PoolConfig{})!
-	for name in ['auth tokens', 'auth;drop table users', '1auth', 'auth-tokens', 'x'.repeat(64)] {
+	for name in ['auth tokens', 'auth;drop table users', '1auth', 'auth-tokens', 'AuthTokens',
+		'x'.repeat(41), 'x'.repeat(64)] {
 		mut rejected := false
 		new_store(db, name) or { rejected = true }
 		assert rejected, 'table name "${name}" was accepted'
@@ -172,6 +173,8 @@ fn test_reports_its_capabilities() {
 	fresh := store.capabilities()
 	assert fresh.expires_at, 'a fresh table must support expires_at'
 	assert fresh.metadata, 'a fresh table must support metadata'
+	assert fresh.sent_to, 'a fresh table must support sent_to'
+	assert fresh.authenticated_at, 'a fresh table must support authenticated_at'
 	db.exec('CREATE TABLE authkit_legacy_caps_test (
 		id BIGSERIAL PRIMARY KEY,
 		user_id TEXT NOT NULL,
@@ -179,9 +182,14 @@ fn test_reports_its_capabilities() {
 		context TEXT NOT NULL,
 		inserted_at TEXT NOT NULL
 	);')!
-	legacy := new_store(db, 'authkit_legacy_caps_test')!.capabilities()
+	mut legacy_store := new_store(db, 'authkit_legacy_caps_test')!
+	legacy := legacy_store.capabilities()
 	assert !legacy.expires_at, 'a legacy table must report a missing expires_at'
 	assert !legacy.metadata, 'a legacy table must report missing metadata'
+	assert !legacy.sent_to, 'a legacy table must report missing sent_to'
+	assert !legacy.authenticated_at, 'a legacy table must report missing authenticated_at'
+	// A purge must fall back to inserted_at instead of naming a missing column.
+	legacy_store.delete_expired(authkit.now_iso(new_test_time(1)))!
 }
 
 fn test_update_refuses_a_missing_column() {
@@ -229,11 +237,11 @@ fn test_backs_the_session_facade() {
 	mut port := authkit.TokenStore(store)
 	mut at_start := authkit.new_sessions_with_clock(mut port, authkit.default_session_config, fn () time.Time {
 		return new_test_time(0)
-	})
+	})!
 	started := at_start.start('42')!
 	mut in_an_hour := authkit.new_sessions_with_clock(mut port, authkit.default_session_config, fn () time.Time {
 		return new_test_time(1)
-	})
+	})!
 	state := in_an_hour.validate(started.renewed_token)!.state or { panic('session not found') }
 	assert state.session.user_id == '42'
 	in_an_hour.end(started.renewed_token)!
@@ -340,11 +348,11 @@ fn test_rows_without_an_expiry_fall_back_to_the_configured_window() {
 	})!
 	mut at_day_six := authkit.new_sessions_with_clock(mut port, authkit.default_session_config, fn () time.Time {
 		return new_test_time(day * 6)
-	})
+	})!
 	assert at_day_six.validate(authkit.encode_token(raw))!.found()
 	mut at_day_fifteen := authkit.new_sessions_with_clock(mut port, authkit.default_session_config, fn () time.Time {
 		return new_test_time(day * 15)
-	})
+	})!
 	assert !at_day_fifteen.validate(authkit.encode_token(raw))!.found()
 }
 

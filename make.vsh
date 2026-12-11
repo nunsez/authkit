@@ -78,18 +78,29 @@ fn cmd(args ...string) imp.FlowFn {
 // V cannot compile a package conditionally, so a missing libpq means the
 // pg_store tests are left out instead of failing the gate.
 fn pg_flags() ?[]string {
-	if os.execute('pkg-config --exists libpq 2>/dev/null').exit_code == 0 {
+	if command_ok(['pkg-config', '--exists', 'libpq']) {
 		return []string{}
 	}
-	inc := os.execute('pg_config --includedir 2>/dev/null')
-	lib := os.execute('pg_config --libdir 2>/dev/null')
-	if inc.exit_code == 0 && lib.exit_code == 0 {
-		dir := inc.output.trim_space()
-		if os.exists(os.join_path(dir, 'libpq-fe.h')) {
-			return ['-cflags', '-I${dir}', '-ldflags', '-L${lib.output.trim_space()}']
-		}
+	inc := command_output(['pg_config', '--includedir']) or { return none }
+	lib := command_output(['pg_config', '--libdir']) or { return none }
+	if os.exists(os.join_path(inc, 'libpq-fe.h')) {
+		return ['-cflags', '-I${inc}', '-ldflags', '-L${lib}']
 	}
 	return none
+}
+
+// command_ok reports whether a command ran and exited successfully.
+fn command_ok(args []string) bool {
+	return os.exec(args).exit_code == 0
+}
+
+// command_output returns trimmed stdout, or none when the command failed.
+fn command_output(args []string) ?string {
+	result := os.exec(args)
+	if result.exit_code != 0 {
+		return none
+	}
+	return result.output.trim_space()
 }
 
 // test_files_without_pg lists the test files that do not need a driver.
@@ -118,11 +129,11 @@ fn run_tests(prod bool) ! {
 }
 
 fn test_flow(_ imp.Flow) ! {
-	run_tests(false)
+	run_tests(false)!
 }
 
 fn prod_test_flow(_ imp.Flow) ! {
-	run_tests(true)
+	run_tests(true)!
 }
 
 // docs renders every package, because the adapter is a package of its own.

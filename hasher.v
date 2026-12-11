@@ -1,6 +1,8 @@
 module authkit
 
 import crypto.argon2
+import encoding.base64
+import strconv
 
 // Hasher is the password hashing port. Applications whose existing data is
 // bcrypt or PBKDF2 supply their own implementation; the rest use
@@ -10,8 +12,11 @@ pub interface Hasher {
 	// verify compares a password with a stored verifier. An empty verifier
 	// always fails, but the implementation must still run the full derivation:
 	// unknown accounts and wrong passwords then cost the same time, which keeps
-	// the login endpoint from leaking which addresses are registered.
-	verify(verifier string, password string) bool
+	// the login endpoint from leaking which addresses are registered. A failure
+	// that is not a mismatch, such as an unreachable key store, travels on the
+	// error channel so the caller can answer with an outage instead of a bad
+	// password.
+	verify(verifier string, password string) !bool
 }
 
 // Argon2Params are the cost parameters of an Argon2id derivation.
@@ -38,7 +43,7 @@ pub:
 pub fn new_argon2_hasher(params Argon2Params) !Argon2Hasher {
 	return Argon2Hasher{
 		params: params
-		dummy:  derive(params, 'authkit-decoy-${generate_salt()}')!
+		dummy:  derive(params, 'authkit-decoy-${generate_salt()!}')!
 	}
 }
 
@@ -60,11 +65,9 @@ pub fn (h Argon2Hasher) hash(password string) !string {
 
 // verify compares a password with a stored verifier. An empty verifier is
 // checked against the decoy, so an unknown account costs the same as a wrong
-// password and still fails.
-pub fn (h Argon2Hasher) verify(verifier string, password string) bool {
-	if password == '' {
-		return false
-	}
+// password and still fails. Argon2 is local, so a derivation or decode failure
+// is reported as a mismatch; a remote Hasher can use the error channel.
+pub fn (h Argon2Hasher) verify(verifier string, password string) !bool {
 	target := if verifier == '' { h.dummy } else { verifier }
 	argon2.compare_hash_and_password(password.bytes(), target.bytes()) or { return false }
 	return verifier != ''
@@ -87,16 +90,37 @@ pub fn (h Argon2Hasher) needs_rehash(verifier string) bool {
 		if key_value.len != 2 {
 			return true
 		}
-		value := key_value[1].u32()
+		value := parse_u32(key_value[1]) or { return true }
 		match key_value[0] {
 			'm' { memory = value }
 			't' { passes = value }
-			'p' { threads = u8(value) }
+			'p' {
+				if value > max_u8 {
+					return true
+				}
+				threads = u8(value)
+			}
 			else { return true }
 		}
 	}
 	if memory == 0 || passes == 0 || threads == 0 {
 		return true
 	}
+	// A shorter salt or digest is weaker even when the cost parameters match.
+	salt := base64.url_decode(parts[4])
+	digest := base64.url_decode(parts[5])
+	if salt.len != h.params.salt_len || digest.len != h.params.key_len {
+		return true
+	}
 	return memory < h.params.memory || passes < h.params.time || threads < h.params.threads
+}
+
+// parse_u32 reads a decimal PHC parameter without string.u32's silent clamping
+// and truncation.
+fn parse_u32(value string) ?u32 {
+	parsed := strconv.parse_int(value, 10, 64) or { return none }
+	if parsed <= 0 || parsed > i64(max_u32) {
+		return none
+	}
+	return u32(parsed)
 }

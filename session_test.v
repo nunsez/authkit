@@ -16,7 +16,26 @@ fn new_test_store() MemoryStore {
 fn new_test_sessions(mut store TokenStore, cfg SessionConfig, now time.Time) Sessions {
 	return new_sessions_with_clock(mut store, cfg, fn [now] () time.Time {
 		return now
-	})
+	}) or { panic(err.msg()) }
+}
+
+fn test_new_sessions_rejects_invalid_configuration() {
+	mut store := new_test_store()
+	mut port := TokenStore(store)
+	for cfg in [
+		SessionConfig{ validity_days: 0 },
+		SessionConfig{ validity_days: -1 },
+		SessionConfig{ reissue_after_days: -1 },
+		SessionConfig{ sudo_minutes: -1 },
+	] {
+		if _ := new_sessions_with_clock(mut port, cfg, fn () time.Time {
+			return new_test_time(0)
+		}) {
+			assert false, 'invalid session config was accepted: ${cfg}'
+		} else {
+			assert kind_of(err) == .invalid_config
+		}
+	}
 }
 
 // lookup resolves a raw value and fails the test on a store failure, so the
@@ -256,12 +275,45 @@ fn test_validate_deferred_reports_rotation_without_writing() {
 	// Nothing was written: the old row is still there and still valid.
 	assert store.len() == 1
 	assert lookup_deferred(mut aged, started.renewed_token).found()
-	rotated := aged.rotate(started.renewed_token, state.session)!
+	rotated := aged.rotate(started.renewed_token)!
 	assert rotated.renewed_token != ''
 	assert rotated.session.user_id == '42'
 	assert !rotated.renew_due
+	// Rotation keeps the absolute lifetime and the authentication instant, so it
+	// neither extends the session nor reopens the sudo window.
+	assert rotated.expires_at == started.expires_at
+	assert rotated.session.authenticated_at == started.session.authenticated_at
+	assert !rotated.fresh, 'rotation must not make an old session fresh again'
+	assert rotated.csrf_token != started.csrf_token, 'rotation must replace the CSRF token'
 	assert store.len() == 1
 	assert !lookup_deferred(mut aged, started.renewed_token).found()
+}
+
+fn test_rotate_preserves_application_metadata() {
+	mut store := new_test_store()
+	mut port := TokenStore(store)
+	raw := random_token()!
+	start := new_test_time(0)
+	expiry := now_iso(start.add_days(14))
+	store.insert(NewToken{
+		user_id:          '42'
+		value:            hash_token(raw)
+		context:          session_context
+		authenticated_at: now_iso(start)
+		inserted_at:      now_iso(start)
+		expires_at:       expiry
+		metadata:         {
+			'ip': '127.0.0.1'
+		}
+	})!
+	mut sessions := new_test_sessions(mut port, default_session_config, new_test_time(day * 8))
+	rotated := sessions.rotate(encode_token(raw))!
+	assert rotated.session.authenticated_at or { '' } == now_iso(start)
+	assert rotated.expires_at == expiry
+	rows := store.list('42', session_context)!
+	assert rows.len == 1
+	assert rows[0].metadata['ip'] == '127.0.0.1', 'rotation lost application metadata'
+	assert rows[0].expires_at or { '' } == expiry
 }
 
 fn test_validate_deferred_does_not_report_a_fresh_session() {
@@ -276,11 +328,7 @@ fn test_validate_deferred_does_not_report_a_fresh_session() {
 fn test_rotate_rejects_a_malformed_token() {
 	mut store := new_test_store()
 	mut sessions := new_test_sessions(mut TokenStore(store), default_session_config, new_test_time(0))
-	session := Session{
-		user_id:    '42'
-		expires_at: now_iso(new_test_time(day))
-	}
-	if _ := sessions.rotate('garbage', session) {
+	if _ := sessions.rotate('garbage') {
 		assert false, 'a malformed token must not rotate'
 	} else {
 		assert kind_of(err) == .invalid_token
@@ -308,7 +356,13 @@ pub fn (s &FailingStore) capabilities() StoreCapabilities {
 	return StoreCapabilities{}
 }
 
-pub fn (mut s FailingStore) insert(t NewToken) ! {
+pub fn (mut s FailingStore) insert(t NewToken) !Token {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
+pub fn (mut s FailingStore) take(value string, context string) !MaybeToken {
 	return IError(Error{
 		kind: .store_failure
 	})
@@ -445,11 +499,11 @@ fn test_observer_records_the_session_lifecycle() {
 	cfg := new_recording_config(mut log)
 	mut at_start := new_sessions_with_clock(mut port, cfg, fn () time.Time {
 		return new_test_time(0)
-	})
+	})!
 	started := at_start.start('1')!
 	mut aged := new_sessions_with_clock(mut port, cfg, fn () time.Time {
 		return new_test_time(24 * 8)
-	})
+	})!
 	rotated := aged.validate(started.renewed_token)!.state or { panic('session not found') }
 	assert rotated.renewed_token != '', 'an aged session must rotate'
 	aged.end(rotated.renewed_token)!
@@ -463,7 +517,7 @@ fn test_observer_reports_a_store_failure() {
 	cfg := new_recording_config(mut log)
 	mut sessions := new_sessions_with_clock(mut store, cfg, fn () time.Time {
 		return new_test_time(0)
-	})
+	})!
 	if _ := sessions.validate(encode_token(random_token()!)) {
 		assert false, 'a store failure must not resolve a session'
 	} else {
