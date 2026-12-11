@@ -38,5 +38,37 @@ jobs:
         with:
           version: ${{ env.V_VERSION }}
           cache: true
+      - name: Install libpq (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      - name: Install libpq (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libpq
       - run: v run make.vsh check
         timeout-minutes: 3
+
+  postgres:
+    # The adapter tests need a live server; the gate skips them without a DSN.
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vlang/setup-v@v1.7
+        with:
+          version: ${{ env.V_VERSION }}
+          cache: true
+      - run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      - run: v run make.vsh test
+        timeout-minutes: 5
+        env:
+          AUTHKIT_PG_DSN: host=localhost port=5432 user=postgres password=postgres dbname=postgres
