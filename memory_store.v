@@ -1,0 +1,133 @@
+module authkit
+
+import sync
+
+// MemoryStore is a TokenStore that keeps rows in memory. It is meant for tests
+// and for single-process applications; rows are lost on restart.
+//
+// Unlike the port, which only says that an instance is used by one thread at a
+// time, this implementation is safe for concurrent use: it guards its rows with
+// a read-write lock, because a single-process application is a multi-threaded
+// server and the store is the one a small application picks.
+//
+// The struct holds a pointer to its state, so copies made by interface boxing
+// still share one dataset and one lock.
+struct MemoryStoreState {
+mut:
+	rows    []Token
+	next_id int
+	mu      sync.RwMutex
+}
+
+pub struct MemoryStore {
+pub mut:
+	state &MemoryStoreState
+}
+
+// new_memory_store returns an empty in-memory store.
+pub fn new_memory_store() MemoryStore {
+	return MemoryStore{
+		state: &MemoryStoreState{}
+	}
+}
+
+// insert appends a row and assigns it the next id. The row's metadata is
+// copied, so a later change to the caller's map does not reach the store.
+pub fn (mut s MemoryStore) insert(t NewToken) ! {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	s.state.next_id++
+	s.state.rows << Token{
+		id:               s.state.next_id
+		user_id:          t.user_id
+		value:            t.value
+		context:          t.context
+		sent_to:          t.sent_to
+		authenticated_at: t.authenticated_at
+		inserted_at:      t.inserted_at
+		expires_at:       t.expires_at
+		metadata:         t.metadata.clone()
+	}
+}
+
+// find returns a copy of the row, including a copy of its metadata, so a caller
+// cannot reach into the store's own state.
+pub fn (s &MemoryStore) find(value string, context string) !MaybeToken {
+	s.state.mu.rlock()
+	defer {
+		s.state.mu.runlock()
+	}
+	for row in s.state.rows {
+		if row.value == value && row.context == context {
+			return MaybeToken{
+				token: Token{
+					...row
+					metadata: row.metadata.clone()
+				}
+			}
+		}
+	}
+	return MaybeToken{}
+}
+
+// delete removes the row for a digest and a context. A missing row is not an
+// error, which keeps logout idempotent.
+pub fn (mut s MemoryStore) delete(value string, context string) ! {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	mut kept := []Token{cap: s.state.rows.len}
+	for row in s.state.rows {
+		if row.value == value && row.context == context {
+			continue
+		}
+		kept << row
+	}
+	s.state.rows = kept
+}
+
+// delete_all removes every row of a user, across all contexts.
+pub fn (mut s MemoryStore) delete_all(user_id string) ! {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	mut kept := []Token{cap: s.state.rows.len}
+	for row in s.state.rows {
+		if row.user_id == user_id {
+			continue
+		}
+		kept << row
+	}
+	s.state.rows = kept
+}
+
+// delete_expired removes rows that expired before `before`. A row without a
+// recorded expiry compares its inserted_at.
+pub fn (mut s MemoryStore) delete_expired(before string) ! {
+	s.state.mu.lock()
+	defer {
+		s.state.mu.unlock()
+	}
+	mut kept := []Token{cap: s.state.rows.len}
+	for row in s.state.rows {
+		// A missing expiry means the row expired when it was inserted.
+		if row.expires_at or { row.inserted_at } < before {
+			continue
+		}
+		kept << row
+	}
+	s.state.rows = kept
+}
+
+// len reports how many rows the store holds. Tests use it to assert revocation.
+pub fn (s &MemoryStore) len() int {
+	s.state.mu.rlock()
+	defer {
+		s.state.mu.runlock()
+	}
+	return s.state.rows.len
+}
