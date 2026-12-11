@@ -58,6 +58,10 @@ match authkit.code_of(err) {
 `Error.code()` returns the kind as an int, so a downstream error type joins the
 same channel by implementing `code() int` — V's `IError` already requires it.
 
+Wrapping keeps the classification: `wrap(inner, detail)` returns a `Wrapped` that
+prepends the detail to the message, and `kind_of`/`code_of` traverse it, so a
+layer that adds its own context still reports the original kind.
+
 ## Install
 
 ```sh

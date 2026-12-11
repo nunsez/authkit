@@ -54,12 +54,48 @@ pub fn code_of(err IError) int {
 
 // kind_of reports the failure reason of any error. Errors that did not come from
 // this module report `.unknown`, so call sites never need an `or` block just to
-// classify.
+// classify. A Wrapped error is traversed, so adding context does not lose the
+// original kind.
 pub fn kind_of(err IError) ErrorKind {
+	if err is Wrapped {
+		return kind_of(err.inner)
+	}
 	if err is Error {
 		return err.kind
 	}
 	return .unknown
+}
+
+// Wrapped attaches context to an inner error without losing its classification.
+// A layer that adds its own detail still reports the inner kind through kind_of
+// and the inner code through code_of.
+pub struct Wrapped {
+pub:
+	inner  IError
+	detail string
+}
+
+// wrap adds a detail to an inner error. The detail is prepended to the inner
+// message, so a log line keeps both, and the wrapper stays on the same code
+// channel as the error it wraps.
+pub fn wrap(inner IError, detail string) Wrapped {
+	return Wrapped{
+		inner:  inner
+		detail: detail
+	}
+}
+
+// msg renders the wrapper detail and the inner message.
+pub fn (w Wrapped) msg() string {
+	if w.detail == '' {
+		return w.inner.msg()
+	}
+	return '${w.detail}: ${w.inner.msg()}'
+}
+
+// code is the inner error's code, so wrapping never changes classification.
+pub fn (w Wrapped) code() int {
+	return w.inner.code()
 }
 
 // failure wraps a lower-level error into a store_failure Error.
