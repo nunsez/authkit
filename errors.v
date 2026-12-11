@@ -2,17 +2,17 @@ module authkit
 
 // ErrorKind is a machine-readable failure reason. The package never returns
 // user-facing text: the application maps a kind to its own translated message.
+// Every variant here is produced by this module; a failure that only an upper
+// layer knows is a code in the application range (see code_of), not a new kind.
 pub enum ErrorKind {
 	unknown
 	invalid_token
 	expired_token
 	wrong_context
-	bad_credentials
 	empty_password
 	password_too_short
 	password_too_long
 	password_breached
-	password_mismatch
 	store_failure
 }
 
