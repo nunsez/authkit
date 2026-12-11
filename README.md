@@ -13,7 +13,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Credential check | `authenticate`, `Credential` |
 | Password policy | `validate_password`, `PasswordPolicy` |
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
-| Storage | `TokenStore`, `new_sqlite_store`, `new_memory_store` |
+| Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_sqlite_store`, `new_memory_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | Client binding | `hash_client` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
@@ -21,7 +21,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | API keys | `issue_api_key`, `verify_api_key`, `revoke_api_key`, `revoke_api_keys` |
 | CSRF | `SessionState.csrf_token`, `csrf_verify` |
 | Secret comparison | `secure_compare` |
-| Errors | `Error`, `ErrorKind`, `kind_of`, `code_of` |
+| Errors | `Error`, `ErrorKind`, `kind_of`, `code_of`, `wrap`, `Wrapped` |
 
 ## What this is not
 
