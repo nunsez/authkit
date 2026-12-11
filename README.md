@@ -14,7 +14,7 @@ Two interfaces (`Hasher`, `TokenStore`), an optional breach-lookup callback and 
 | Password policy | `validate_password`, `PasswordPolicy` |
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
 | Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_memory_store`, `sqlite_store.new_store`, `pg_store.new_store` |
-| Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
+| Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_and_rotate`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | Client binding | `hash_client` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
 | Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
@@ -365,10 +365,11 @@ and they push users towards predictable substitutions.
 
 `Sessions` binds a store, a configuration and a clock, so call sites neither pass
 four arguments nor reimplement the renewal rule. `validate` and
-`validate_deferred` return a `SessionLookup`, whose `state` is an option: reading
-it requires an `or` block, so a caller cannot use a zero value as if it were a
-session. `miss` says why there is none — `.malformed`, `.expired` or `.unknown` —
-which is what an audit or a metric wants, and `found()` is the shorthand check:
+`validate_and_rotate` return a `SessionLookup`, whose `state` is an option:
+reading it requires an `or` block, so a caller cannot use a zero value as if it
+were a session. `miss` says why there is none — `.malformed`, `.expired` or
+`.unknown` — which is what an audit or a metric wants, and `found()` is the
+shorthand check:
 
 ```v
 mut port := authkit.TokenStore(store)
@@ -380,7 +381,7 @@ ctx.set_cookie(name: 'session', value: state.renewed_token,
 	http_only: true, same_site: .same_site_lax_mode, max_age: state.max_age_seconds)
 
 // every request
-lookup := sessions.validate(cookie) or { return unavailable() }
+lookup := sessions.validate_and_rotate(cookie) or { return unavailable() }
 state := lookup.state or { return anonymous() }
 if state.renewed_token != '' {
 	// an aged session was rotated: write the new value back
@@ -400,9 +401,9 @@ sessions.revoke_all(user.id.str())!
 - `session` — `id` (the store row), `user_id` (a string, see below),
   `inserted_at`, `authenticated_at`, `expires_at`; never the raw token.
 - `renewed_token` — empty while the cookie is current, the new raw value when the
-  session was rotated. `validate` rotates transparently at
+  session was rotated. `validate_and_rotate` rotates transparently at
   `reissue_after_days`, which invalidates a stolen cookie on the owner's next
-  request.
+  request; `validate` only reports `renew_due` and never writes.
 - `fresh` — authenticated within `cfg.sudo_minutes` (default 20). For another
   window use `sessions.is_fresh(session, minutes)`.
 - `expires_at`, `max_age_seconds` — the same instant in two shapes, so the cookie
@@ -420,15 +421,17 @@ authentication instant, absolute expiry and application metadata, so it neither
 extends the lifetime nor reopens the sudo window.
 
 When the rotation has to be atomic with the application's own statements,
-`validate_deferred` reports `renew_due` instead of writing, and `rotate` performs
-it inside whatever unit of work the caller opened:
+`validate` reports `renew_due` without writing, and `rotate` performs it inside
+whatever unit of work the caller opened:
 
 ```v
-state := sessions.validate_deferred(cookie) or { return anonymous() }
+lookup := sessions.validate(cookie) or { return anonymous() }
+state := lookup.state or { return anonymous() }
 if state.renew_due {
 	mut unit := repo.write()!
 	rotated := sessions_in_unit.rotate(cookie)!
 	unit.commit()!
+	ctx.set_cookie(name: 'session', value: rotated.renewed_token, ...)
 }
 ```
 
@@ -628,8 +631,11 @@ Anything else waits for 1.0.
 The current port breaks several signatures on purpose, all to stop an outage from
 being reported as a wrong password or a dead link: `TokenStore.find` returns
 `!MaybeToken` instead of `?Token`, `TokenStore.insert` returns `!Token` instead of
-`!`, `Sessions.validate`/`validate_deferred` return `!SessionLookup` instead of
-`?SessionState`, and `Hasher.verify` returns `!bool` instead of `bool`.
+`!`, `Sessions.validate` returns `!SessionLookup` instead of `?SessionState`,
+and `Hasher.verify` returns `!bool` instead of `bool`. `Sessions.validate` is
+now the read-only lookup; the transparent rotation moved to
+`Sessions.validate_and_rotate`, and `validate_deferred` was removed. A caller
+that relied on `validate` writing must switch to `validate_and_rotate`.
 
 ### Updating a custom store
 

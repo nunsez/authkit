@@ -57,7 +57,7 @@ pub enum SessionMiss {
 	unknown // no such row
 }
 
-// SessionLookup is the result of validate and validate_deferred. `state` is an
+// SessionLookup is the result of validate and validate_and_rotate. `state` is an
 // option, so reading it requires an `or` block: a caller cannot use a zero value
 // as if it were a session. `miss` says why there is none, and is `.none` exactly
 // when `state` holds one.
@@ -89,8 +89,8 @@ pub:
 	// the store did not persist the row's metadata, and a caller that protects
 	// forms must then refuse the request instead of accepting it.
 	csrf_token string
-	// renew_due is set by validate_deferred when the session has aged past
-	// reissue_after_days. Call rotate to act on it.
+	// renew_due is set by validate when the session has aged past
+	// reissue_after_days. Call validate_and_rotate or rotate to act on it.
 	renew_due bool
 }
 
@@ -196,34 +196,13 @@ fn (mut s Sessions) issue(user_id string, authenticated_at ?string, expires_at s
 	}, encode_token(raw), false, csrf, now)
 }
 
-// validate resolves a raw cookie value to a live session. A malformed, expired
-// or unknown value is a `SessionLookup` with a `miss`, never an error; a store
-// that cannot answer is an error, so a broken lookup is not reported as an
-// anonymous visitor. An aged session is rotated transparently, the caller only
-// has to store `renewed_token` when it is set.
+// validate resolves a raw cookie value to a live session without writing. A
+// malformed, expired or unknown value is a `SessionLookup` with a `miss`, never
+// an error; a store that cannot answer is an error, so a broken lookup is not
+// reported as an anonymous visitor. `renew_due` reports that the session has
+// aged past `reissue_after_days`; act on it with `validate_and_rotate`, or with
+// `rotate` inside the caller's own write unit.
 pub fn (mut s Sessions) validate(raw_token string) !SessionLookup {
-	found := s.validate_deferred(raw_token)!
-	state := found.state or { return found }
-	if !state.renew_due {
-		return found
-	}
-	rotated := s.rotate(raw_token) or {
-		match kind_of(err) {
-			.invalid_token { return SessionLookup{ miss: .unknown } }
-			.expired_token { return SessionLookup{ miss: .expired } }
-			else { return err }
-		}
-	}
-	return SessionLookup{
-		state: rotated
-	}
-}
-
-// validate_deferred resolves a session like validate but never writes: it
-// reports `renew_due` instead of rotating. Applications that need the rotation to
-// be atomic with their own statements call this inside a read unit and then
-// rotate inside a write unit.
-pub fn (mut s Sessions) validate_deferred(raw_token string) !SessionLookup {
 	raw := decode_token(raw_token) or {
 		s.notify_miss(.malformed)
 		return SessionLookup{ miss: .malformed }
@@ -259,6 +238,28 @@ pub fn (mut s Sessions) validate_deferred(raw_token string) !SessionLookup {
 	return SessionLookup{
 		state: s.state(session, '', s.needs_reissue(inserted, now), token.metadata[csrf_metadata_key] or { '' },
 			now)
+	}
+}
+
+// validate_and_rotate resolves a session and, when it has aged past
+// `reissue_after_days`, rotates it transparently. The rotation is a write, so a
+// caller that composes its own units of work uses `validate` and `rotate`
+// instead. The caller must store `renewed_token` when it is set.
+pub fn (mut s Sessions) validate_and_rotate(raw_token string) !SessionLookup {
+	found := s.validate(raw_token)!
+	state := found.state or { return found }
+	if !state.renew_due {
+		return found
+	}
+	rotated := s.rotate(raw_token) or {
+		match kind_of(err) {
+			.invalid_token { return SessionLookup{ miss: .unknown } }
+			.expired_token { return SessionLookup{ miss: .expired } }
+			else { return err }
+		}
+	}
+	return SessionLookup{
+		state: rotated
 	}
 }
 
