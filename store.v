@@ -1,0 +1,87 @@
+module authkit
+
+// Token contexts. Applications may use their own strings; the helpers in this
+// module understand these four.
+pub const session_context = 'session'
+pub const login_context = 'login'
+pub const update_email_context = 'change'
+pub const reset_password_context = 'reset_password'
+
+// Token is a persisted token record. `value` holds the digest produced by
+// hash_token, never the raw token.
+pub struct Token {
+pub:
+	id int
+	// user_id is an opaque identifier: stringify an integer id at the call site,
+	// or pass a uuid as is. Stores persist it as text.
+	user_id          string
+	value            string
+	context          string
+	sent_to          ?string
+	authenticated_at ?string
+	inserted_at      string
+	// expires_at is recorded when the token is issued, so changing the
+	// configured window later does not retroactively extend or shorten live
+	// tokens. Stores that cannot persist it fall back to the configured window.
+	expires_at ?string
+	// metadata carries whatever a custom store needs to keep (ip, user agent,
+	// …). The SQLite adapter writes it only when it is non-empty, so a store can
+	// be pointed at a table that predates this field.
+	metadata map[string]string
+}
+
+// MaybeToken is the result of a token lookup. The token is an option rather than
+// a field plus a boolean: reading it requires an `or` block, so a caller cannot
+// forget that it may be absent and use a zero value instead. The surrounding `!`
+// stays reserved for a store that could not answer, which an option cannot
+// express.
+pub struct MaybeToken {
+pub:
+	token ?Token
+}
+
+// NewToken is a token record that has no id yet.
+pub struct NewToken {
+pub:
+	user_id          string
+	value            string
+	context          string
+	sent_to          ?string
+	authenticated_at ?string
+	inserted_at      string
+	expires_at       ?string
+	metadata         map[string]string
+}
+
+// TokenStore is the persistence port. Implementations only move rows around:
+// they never hash, compare or decide anything, so the same store works for any
+// database and for tests.
+//
+// A store instance belongs to one unit of work and is used by one thread at a
+// time: it is usually bound to a single connection or transaction, and the
+// caller rebinds it for each unit (see SqliteStore.with_db). The interface does
+// not require thread safety, and a lock inside a store could not provide it
+// anyway, because an operation like rotating a session spans a delete and an
+// insert that must be atomic together.
+//
+// `find` is deliberately non-mut: reads do not need a mutable store. It returns
+// `MaybeToken` rather than a bare option, because an option cannot carry the store
+// failure that the surrounding `!` reports.
+pub interface TokenStore {
+	find(value string, context string) !MaybeToken
+mut:
+	insert(t NewToken) !
+	delete(value string, context string) !
+	delete_all(user_id string) !
+	// delete_expired removes rows whose expiry is older than `before`. A row
+	// with a recorded expires_at compares that value, a row without one compares
+	// inserted_at, so implementations must treat a missing expiry as "expired at
+	// inserted_at". Timestamps compare as strings, which is exact because every
+	// timestamp this module writes comes from now_iso (UTC, fixed width).
+	delete_expired(before string) !
+}
+
+// opt_str converts an empty SQL text value into none.
+fn opt_str(s string) ?string {
+	return if s == '' { none } else { s }
+}
