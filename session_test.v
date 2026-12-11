@@ -412,3 +412,72 @@ fn test_csrf_token_is_empty_when_the_store_drops_metadata() {
 	assert state.csrf_token == ''
 	assert !csrf_verify(state.csrf_token, 'anything')
 }
+
+// ObserverLog collects lifecycle events so a test can assert their order.
+@[heap]
+struct ObserverLog {
+mut:
+	events []string
+}
+
+fn (mut l ObserverLog) record(event string) {
+	l.events << event
+}
+
+fn new_recording_config(mut log ObserverLog) SessionConfig {
+	return SessionConfig{
+		observer: SessionObserver{
+			on_start:       fn [mut log] (user_id string) { log.record('start:${user_id}') }
+			on_rotate:      fn [mut log] (user_id string) { log.record('rotate:${user_id}') }
+			on_end:         fn [mut log] (user_id string) { log.record('end:${user_id}') }
+			on_miss:        fn [mut log] (miss SessionMiss) { log.record('miss:${miss.str()}') }
+			on_store_error: fn [mut log] (err IError) {
+				log.record('store_error:${kind_of(err).str()}')
+			}
+		}
+	}
+}
+
+fn test_observer_records_the_session_lifecycle() {
+	mut store := new_test_store()
+	mut port := TokenStore(store)
+	mut log := ObserverLog{}
+	cfg := new_recording_config(mut log)
+	mut at_start := new_sessions_with_clock(mut port, cfg, fn () time.Time {
+		return new_test_time(0)
+	})
+	started := at_start.start('1')!
+	mut aged := new_sessions_with_clock(mut port, cfg, fn () time.Time {
+		return new_test_time(24 * 8)
+	})
+	rotated := aged.validate(started.renewed_token)!.state or { panic('session not found') }
+	assert rotated.renewed_token != '', 'an aged session must rotate'
+	aged.end(rotated.renewed_token)!
+	assert !aged.validate(rotated.renewed_token)!.found()
+	assert log.events == ['start:1', 'rotate:1', 'end:1', 'miss:unknown']
+}
+
+fn test_observer_reports_a_store_failure() {
+	mut store := FailingStore{}
+	mut log := ObserverLog{}
+	cfg := new_recording_config(mut log)
+	mut sessions := new_sessions_with_clock(mut store, cfg, fn () time.Time {
+		return new_test_time(0)
+	})
+	if _ := sessions.validate(encode_token(random_token()!)) {
+		assert false, 'a store failure must not resolve a session'
+	} else {
+		assert kind_of(err) == .store_failure
+	}
+	assert log.events == ['store_error:store_failure']
+}
+
+fn test_zero_observer_is_silent() {
+	// The default configuration observes nothing; a lifecycle must still work.
+	mut store := new_test_store()
+	mut port := TokenStore(store)
+	mut sessions := new_test_sessions(mut port, default_session_config, new_test_time(0))
+	started := sessions.start('1')!
+	sessions.end(started.renewed_token)!
+	assert !sessions.validate(started.renewed_token)!.found()
+}

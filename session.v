@@ -2,6 +2,20 @@ module authkit
 
 import time
 
+// SessionObserver receives session lifecycle events. Every callback is optional:
+// a zero value does nothing and costs one nil check per event, so an application
+// that does not observe pays no allocation on the hot path. Callbacks run
+// synchronously inside the caller's unit of work and must not change a result;
+// see the README for what that permits.
+pub struct SessionObserver {
+pub:
+	on_start       ?fn (user_id string)
+	on_rotate      ?fn (user_id string)
+	on_end         ?fn (user_id string)
+	on_miss        ?fn (miss SessionMiss)
+	on_store_error ?fn (err IError)
+}
+
 // SessionConfig controls session lifetime and the sudo window.
 pub struct SessionConfig {
 pub:
@@ -12,6 +26,8 @@ pub:
 	// sudo_minutes is how long after authentication a session may perform
 	// sensitive actions without re-authenticating.
 	sudo_minutes int = 20
+	// observer receives lifecycle events. The zero value observes nothing.
+	observer SessionObserver
 }
 
 // default_session_config is the configuration most applications want.
@@ -104,6 +120,14 @@ pub fn new_sessions_with_clock(mut store TokenStore, cfg SessionConfig, clock fn
 // carries. The expiry is fixed here, so raising or lowering cfg.validity_days
 // later only affects sessions issued after the change.
 pub fn (mut s Sessions) start(user_id string) !SessionState {
+	state := s.issue(user_id)!
+	s.notify_start(user_id)
+	return state
+}
+
+// issue writes a new session row and returns its state. start and rotate share it
+// so that a rotation reports on_rotate rather than a second on_start.
+fn (mut s Sessions) issue(user_id string) !SessionState {
 	raw := random_token()!
 	csrf := encode_token(random_token()!)
 	now := s.clock()
@@ -117,7 +141,7 @@ pub fn (mut s Sessions) start(user_id string) !SessionState {
 		inserted_at:      stamp
 		expires_at:       expires_at
 		metadata:         csrf_metadata(csrf)
-	})!
+	}) or { return s.store_failed(err) }
 	return s.state(Session{
 		user_id:          user_id
 		inserted_at:      stamp
@@ -148,16 +172,29 @@ pub fn (mut s Sessions) validate(raw_token string) !SessionLookup {
 // be atomic with their own statements call this inside a read unit and then
 // rotate inside a write unit.
 pub fn (mut s Sessions) validate_deferred(raw_token string) !SessionLookup {
-	raw := decode_token(raw_token) or { return SessionLookup{ miss: .malformed } }
-	found := s.store.find(hash_token(raw), session_context)!
-	token := found.token or { return SessionLookup{ miss: .unknown } }
+	raw := decode_token(raw_token) or {
+		s.notify_miss(.malformed)
+		return SessionLookup{ miss: .malformed }
+	}
+	found := s.store.find(hash_token(raw), session_context) or { return s.store_failed(err) }
+	token := found.token or {
+		s.notify_miss(.unknown)
+		return SessionLookup{ miss: .unknown }
+	}
 	now := s.clock()
-	inserted := parse_timestamp(token.inserted_at) or { return SessionLookup{ miss: .malformed } }
+	inserted := parse_timestamp(token.inserted_at) or {
+		s.notify_miss(.malformed)
+		return SessionLookup{ miss: .malformed }
+	}
 	// A recorded expiry wins; a row written before the field existed keeps the
 	// configured window.
 	expires_at := token.expires_at or { now_iso(inserted.add_days(s.cfg.validity_days)) }
-	expires := parse_timestamp(expires_at) or { return SessionLookup{ miss: .malformed } }
+	expires := parse_timestamp(expires_at) or {
+		s.notify_miss(.malformed)
+		return SessionLookup{ miss: .malformed }
+	}
 	if expires.unix() <= now.unix() {
+		s.notify_miss(.expired)
 		return SessionLookup{ miss: .expired }
 	}
 	session := Session{
@@ -179,22 +216,31 @@ pub fn (mut s Sessions) rotate(raw_token string, session Session) !SessionState 
 			kind: .invalid_token
 		})
 	}
-	s.store.delete(hash_token(raw), session_context)!
-	return s.start(session.user_id)!
+	s.store.delete(hash_token(raw), session_context) or { return s.store_failed(err) }
+	state := s.issue(session.user_id)!
+	s.notify_rotate(session.user_id)
+	return state
 }
 
 // end deletes the session behind a raw cookie value. Unknown values are ignored:
-// logging out must be idempotent.
+// logging out must be idempotent. The row is read before it is deleted, because
+// on_end carries the user id; that is one extra lookup per logout, and only the
+// id it yields is used.
 pub fn (mut s Sessions) end(raw_token string) ! {
 	raw := decode_token(raw_token) or { return }
-	s.store.delete(hash_token(raw), session_context)!
+	value := hash_token(raw)
+	found := s.store.find(value, session_context) or { return s.store_failed(err) }
+	s.store.delete(value, session_context) or { return s.store_failed(err) }
+	token := found.token or { return }
+	s.notify_end(token.user_id)
 }
 
 // revoke_all ends every session of a user and leaves their other tokens alone:
 // a pending password reset or e-mail change survives a "log out everywhere" and a
-// password change.
+// password change. A bulk revocation reports no on_end: it is not a per-session
+// event, and the observer cannot tell one from a single logout.
 pub fn (mut s Sessions) revoke_all(user_id string) ! {
-	s.store.delete_all(user_id, session_context)!
+	s.store.delete_all(user_id, session_context) or { return s.store_failed(err) }
 }
 
 // is_fresh reports whether a session authenticated within `minutes`, which is
@@ -212,7 +258,40 @@ pub fn (s &Sessions) is_fresh(session Session, minutes int) bool {
 // it from whatever scheduler they already have.
 pub fn (mut s Sessions) purge_expired() ! {
 	oldest := s.clock().add_days(-s.cfg.validity_days)
-	s.store.delete_expired(now_iso(oldest))!
+	s.store.delete_expired(now_iso(oldest)) or { return s.store_failed(err) }
+}
+
+fn (s &Sessions) notify_start(user_id string) {
+	if callback := s.cfg.observer.on_start {
+		callback(user_id)
+	}
+}
+
+fn (s &Sessions) notify_rotate(user_id string) {
+	if callback := s.cfg.observer.on_rotate {
+		callback(user_id)
+	}
+}
+
+fn (s &Sessions) notify_end(user_id string) {
+	if callback := s.cfg.observer.on_end {
+		callback(user_id)
+	}
+}
+
+fn (s &Sessions) notify_miss(miss SessionMiss) {
+	if callback := s.cfg.observer.on_miss {
+		callback(miss)
+	}
+}
+
+// store_failed reports a store failure to the observer and hands the same error
+// back, so observation never changes the result the caller sees.
+fn (s &Sessions) store_failed(err IError) IError {
+	if callback := s.cfg.observer.on_store_error {
+		callback(err)
+	}
+	return err
 }
 
 fn (s &Sessions) state(session Session, renewed_token string, renew_due bool, csrf_token string) SessionState {
