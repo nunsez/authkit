@@ -212,6 +212,12 @@ columns that exist, so it can be pointed at a table that predates either field.
 Reads of a missing column yield an empty value, and the session and e-mail-token
 helpers fall back to the configured window in that case.
 
+The reference schema is `schema/sqlite.sql`: the table, the unique
+`(context, token)` index, and the `user_id` and `expires_at` indexes.
+`SqliteStore.create_table` creates the same shape, and a test executes the file
+and compares the result, so a migration or another adapter can start from it
+without guessing.
+
 ## User ids
 
 Every `user_id` in this package is a `string`. An integer id is stringified at the

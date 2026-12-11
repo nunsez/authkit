@@ -1,6 +1,7 @@
 module authkit
 
 import db.sqlite
+import os
 import time
 
 const test_start = i64(1767225600) // 2026-01-01T00:00:00Z
@@ -15,6 +16,31 @@ fn new_test_sqlite_store() !(SqliteStore, sqlite.DB) {
 	mut store := new_sqlite_store(db, '')!
 	store.create_table()!
 	return store, db
+}
+
+fn test_reference_schema_matches_create_table() {
+	// The reference file is what a migration or another adapter copies, so it must
+	// produce the same table create_table does.
+	sql := os.read_file('schema/sqlite.sql') or {
+		panic('cannot read the reference schema: ${err.msg()}')
+	}
+	mut body := ''
+	for line in sql.split_into_lines() {
+		if line.trim_space().starts_with('--') {
+			continue
+		}
+		body += '${line}\n'
+	}
+	db := sqlite.connect(':memory:')!
+	for statement in body.split(';') {
+		if statement.trim_space() == '' {
+			continue
+		}
+		db.exec(statement)!
+	}
+	from_file := new_sqlite_store(db, default_table)!
+	from_create, _ := new_test_sqlite_store()!
+	assert from_file.columns == from_create.columns, 'the reference schema and create_table disagree'
 }
 
 fn test_sqlite_store_create_table_is_idempotent() {

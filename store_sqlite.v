@@ -98,7 +98,9 @@ pub fn (s &SqliteStore) with_db(db sqlite.DB) SqliteStore {
 	}
 }
 
-// create_table creates the table and its indexes when they are missing.
+// create_table creates the table and its indexes when they are missing. It
+// matches `schema/sqlite.sql`, which is the reference a migration or another
+// adapter copies; a test executes that file and compares the result.
 pub fn (mut s SqliteStore) create_table() ! {
 	s.db.exec('CREATE TABLE IF NOT EXISTS ${s.table} (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,6 +115,7 @@ pub fn (mut s SqliteStore) create_table() ! {
 	);')!
 	s.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ${s.table}_context_token_index ON ${s.table} (context, token);')!
 	s.db.exec('CREATE INDEX IF NOT EXISTS ${s.table}_user_id_index ON ${s.table} (user_id);')!
+	s.db.exec('CREATE INDEX IF NOT EXISTS ${s.table}_expires_at_index ON ${s.table} (expires_at);')!
 	s.probe()
 }
 
