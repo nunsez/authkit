@@ -22,7 +22,10 @@ wrong and the invariants that are easy to break.
 | `README.md` | the public contract, quickstart, security notes, versioning |
 | `ROADMAP.md` | the plan, the non-goals, the definition of done |
 | `CONTRIBUTING.md` | gate commands, formatting, tests, commits |
-| doc comments | the per-symbol contract; `v doc -m -f md -o bin/docs .` renders them |
+| `store.v` | the port and the row types every adapter implements |
+| `sqlite_store/` | the SQLite adapter and its reference schema |
+| `storetest/` | the store contract suite an adapter runs |
+| doc comments | the per-symbol contract; `v run make.vsh docs` renders them |
 
 Keep a fact in one place. If a rule lives in `CONTRIBUTING.md` or `README.md`, link to it rather
 than copying it here.
@@ -41,13 +44,20 @@ than copying it here.
 
 ## Architecture you must preserve
 
-- **One flat module.** Sources live at the repository root, every file says `module authkit`, and
-  `v.mod` says `name: 'authkit'`. There are no subdirectories and no submodules; a new file is
-  another root file.
+- **Three packages, one import direction.** `authkit` at the root holds the ports, the policy and
+  `MemoryStore`; `sqlite_store/` is the SQLite adapter; `storetest/` is the shared store contract
+  suite and holds no library code. Imports point one way only: an adapter imports `authkit`, and
+  `authkit` never imports an adapter. That is what keeps `db.sqlite` out of a consumer that only
+  uses the in-memory store. A submodule is imported as `authkit.sqlite_store`, and its module name
+  is the directory name.
+- **The root package stays flat.** A new library file is another root file. Split into a package
+  only when a file pulls in a backend — a driver, a protocol. Give that file its own directory as
+  a submodule that imports `authkit`. `storetest` is the exception in the other direction: it is
+  a test-only package, imported by nobody, that runs the contract against every adapter.
 - **Two ports.** `Hasher` (password hashing) and `TokenStore` (persistence) are the only extension
   points. Policy lives above them, storage below: a store never hashes, compares or decides.
-- **vlib only.** The tree imports `crypto.argon2`, `crypto.rand`, `crypto.sha256`,
-  `crypto.subtle`, `encoding.base64`, `db.sqlite`, `json2`, `sync`, `time` and, in tests, `os`.
+- **vlib only.** The root imports `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`,
+  `encoding.base64`, `json2`, `sync`, `time` and, in tests, `os`; `sqlite_store` adds `db.sqlite`.
   A new dependency needs the author's decision first.
 - **Two channels, never merged.** A failure the caller must handle is an `Error` carrying an
   `ErrorKind`; absence is a value — `SessionLookup.miss` (`SessionMiss`) or `MaybeToken.token`
@@ -68,8 +78,8 @@ than copying it here.
 - **A store instance is one unit of work, one thread.** The `TokenStore` interface does not promise
   thread safety and an internal lock could not provide it: rotation spans a delete and an insert
   that must be atomic together. `MemoryStore` is the documented exception and keeps its own
-  `sync.RwMutex`. Do not add locking to `SqliteStore`: it borrows the caller's connection and never
-  commits.
+  `sync.RwMutex`. Do not add locking to `sqlite_store.SqliteStore`: it borrows the caller's
+  connection and never commits.
 - **Timestamps are fixed-width UTC strings.** `now_iso` writes ISO-8601 with microseconds and
   `parse_timestamp` reads it back, so stored timestamps compare correctly as strings. Do not
   introduce a second format.

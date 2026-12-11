@@ -13,7 +13,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Credential check | `authenticate`, `Credential` |
 | Password policy | `validate_password`, `PasswordPolicy` |
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
-| Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_sqlite_store`, `new_memory_store` |
+| Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_memory_store`, `sqlite_store.new_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | Client binding | `hash_client` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
@@ -82,7 +82,7 @@ compiles and runs all of them, and the gate does the same on every change, so an
 example cannot silently stop working:
 
 - `examples/basic/` — memory store, session, CSRF check, logout.
-- `examples/sqlite/` — SQLite adapter, listing a user's sessions, a
+- `examples/sqlite/` — `authkit.sqlite_store`, listing a user's sessions, a
   context-scoped revocation that keeps a pending reset link.
 - `examples/email-token/` — issue, peek, consume, and the single-use failure.
 
@@ -206,17 +206,27 @@ is the exception: it guards its rows with a read-write lock, because a
 single-process application is still a multi-threaded server.
 
 ```v
+import authkit
+import authkit.sqlite_store
+import db.sqlite
+
 mut db := sqlite.connect(path)!
-mut store := authkit.new_sqlite_store(db, 'auth_tokens')!
+mut store := sqlite_store.new_store(db, 'auth_tokens')!
 store.create_table()!
 
 mut port := authkit.TokenStore(store)
 ```
 
-`SqliteStore.with_db` returns the same store bound to another connection, keeping
-the probed column list. Applications that lease a connection per unit of work
-build one store at startup and rebind it per request, so the schema probe runs
-once:
+The adapter is its own package, `authkit.sqlite_store`, and it is the only one
+that imports `db.sqlite`. The root `authkit` never imports an adapter, so a
+consumer that uses `MemoryStore` does not compile or link the SQLite driver. The
+module name is the directory name, which is why it is `sqlite_store` and not
+`sqlite` — that keeps it from colliding with `db.sqlite` in an import block.
+
+`sqlite_store.SqliteStore.with_db` returns the same store bound to another
+connection, keeping the probed column list. Applications that lease a connection
+per unit of work build one store at startup and rebind it per request, so the
+schema probe runs once:
 
 ```v
 mut unit := repo.read()!
@@ -231,7 +241,7 @@ columns that exist, so it can be pointed at a table that predates either field.
 Reads of a missing column yield an empty value, and the session and e-mail-token
 helpers fall back to the configured window in that case.
 
-The reference schema is `schema/sqlite.sql`: the table, the unique
+The reference schema is `sqlite_store/schema.sql`: the table, the unique
 `(context, token)` index, and the `user_id` and `expires_at` indexes.
 `SqliteStore.create_table` creates the same shape, and a test executes the file
 and compares the result, so a migration or another adapter can start from it

@@ -10,9 +10,10 @@ defines the non-goals. This file is the process.
 ## Requirements
 
 - V 0.5.3 or newer (`v version`).
-- No dependencies. The module imports only the V standard library: `crypto.argon2`, `crypto.rand`,
-  `crypto.sha256`, `crypto.subtle`, `encoding.base64`, `db.sqlite`, `json2`, `sync`, `time`, plus
-  `os` in tests. A new dependency needs the author's decision before any code is written.
+- No dependencies. Every package imports only the V standard library: the root uses
+  `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`, `encoding.base64`, `json2`,
+  `sync`, `time`, plus `os` in tests; `sqlite_store` adds `db.sqlite`. A new dependency needs the
+  author's decision before any code is written.
 
 ## Before you send a change
 
@@ -64,17 +65,27 @@ never by this package.
 
 ## Module layout
 
-Sources live at the **repository root**: `v.mod` says `name: 'authkit'` and every file says
-`module authkit`. There are no subdirectories and no submodules — a new file is another root file.
-V resolves an import by directory name, so `import authkit` finds this module wherever the checkout
-lives; no alias directory is needed.
+`v.mod` says `name: 'authkit'`, and the repository is three packages:
 
-Because it is one flat package, tests reach private helpers directly. That is a convenience, not a
+- `authkit` at the root: the ports, the policy and `MemoryStore`. Sources are flat root files that
+  say `module authkit`.
+- `sqlite_store/`: the SQLite adapter, `module sqlite_store`, imported as `authkit.sqlite_store`.
+  It imports `authkit` and `db.sqlite`.
+- `storetest/`: the shared store contract suite, `module storetest`. It holds no library code, is
+  imported by nobody, and is compiled only by `v test .`.
+
+Imports point one way: an adapter imports `authkit`, and `authkit` never imports an adapter. That
+keeps a driver out of a consumer that does not use it. A submodule's name is its directory name, so
+`authkit/sqlite_store/` is `authkit.sqlite_store`, not `authkit.sqlite_store.store`.
+
+A new file that belongs to the core is another root file. Split into a package only when a file
+pulls in a backend; put it in its own directory as a submodule and give it the contract suite.
+
+Because a package is flat, its tests reach private helpers directly. That is a convenience, not a
 licence: keep a helper private unless a consumer outside the package needs it.
 
-`examples/` is the one exception to the flat layout, and it is not a submodule: each directory is a
-separate `module main` that imports `authkit` and is compiled and run by the `examples` flow. It
-holds no library code.
+`examples/` is not a module of the library: each directory is a separate `module main` that imports
+`authkit` and is compiled and run by the `examples` flow. It holds no library code.
 
 ## Formatting
 
@@ -86,9 +97,10 @@ holds no library code.
 ## Naming
 
 - Follow the standard library for everything else; a new name that has a stdlib equivalent uses it.
-- Constructors are `new_<thing>` (`new_argon2_hasher`, `new_memory_store`, `new_sqlite_store`,
-  `new_sessions`). A variant that injects a dependency is `new_<thing>_with_<dep>`
-  (`new_sessions_with_clock`), so the plain name keeps the production default.
+- Constructors are `new_<thing>` (`new_argon2_hasher`, `new_memory_store`, `new_sessions`). In an
+  adapter package the thing is the package, so it is `sqlite_store.new_store`. A variant that
+  injects a dependency is `new_<thing>_with_<dep>` (`new_sessions_with_clock`), so the plain name
+  keeps the production default.
 - A boolean predicate reads as a question: `found()`, `matches_email()`, `is_fresh()`,
   `needs_rehash()`, `csrf_verify()`.
 - Free functions that depend on time take `now time.Time` as their last argument; facades take the
@@ -152,26 +164,27 @@ A change touching any of these needs a test that fails without it:
 - A `TokenStore` instance belongs to one unit of work and is used by one thread at a time. The
   interface does not promise thread safety: an operation like rotation spans a delete and an insert
   that must be atomic together, which is the transaction's job, not a lock's.
-- `SqliteStore` borrows the caller's connection and never opens, closes or commits anything. Pool
-  applications build one store at startup and rebind it with `with_db`, so the schema probe runs
-  once.
+- `sqlite_store.SqliteStore` borrows the caller's connection and never opens, closes or commits
+  anything. Pool applications build one store at startup and rebind it with `with_db`, so the
+  schema probe runs once.
 - `MemoryStore` guards its rows with a `sync.RwMutex` because it is the store a single-process,
   multi-threaded application picks. It is the documented exception, not the pattern to copy.
-- A new adapter runs the shared contract suite: add a factory to `store_contract_test.v` and call
-  `run_store_contract`. What is specific to the adapter — schema probing, a legacy table,
+- A new adapter runs the shared contract suite: add a factory to `storetest/store_contract_test.v`
+  and call `run_store_contract`. What is specific to the adapter — schema probing, a legacy table,
   concurrency — stays in the adapter's own test file.
 
 ## Tests
 
 - New behaviour needs a test; a test must assert something meaningful. If the test still passes with
   the change reverted, it is not testing the change.
-- Tests live next to the sources as `<file>_test.v`, in the same `module authkit`; `v test .` picks
-  them up.
+- Tests live next to the sources as `<file>_test.v`, in the package's own module (`module authkit`,
+  `module sqlite_store`, `module storetest`); `v test .` is recursive and picks them all up.
 - Deterministic time: a session test injects a clock through `new_sessions_with_clock` and a fixed
   `test_start` constant; the free functions take `now` as an argument. Tests never read the real
   clock, and no test sleeps.
-- Stores: `new_test_sqlite_store` opens `:memory:`. There is no socket, no network and no fixture
-  file.
+- Stores: the adapter's test helper opens `:memory:` (`sqlite_store/store_test.v`). There is no
+  socket, no network and no fixture database; the one data file is `sqlite_store/schema.sql`, which
+  the schema test executes.
 - Assert messages state the case first, then what was expected: `'table name "${name}" was
   accepted'`, `'a consumed token was accepted twice: ${second.user_id}'`.
 - A test that proves absence (no rotation, no write, no revocation) needs a counter or an
