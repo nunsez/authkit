@@ -1,0 +1,334 @@
+# authkit
+
+Backend-agnostic password hashing, single-use tokens and sessions for V
+applications. Part of the auth story, deliberately not all of it.
+
+## What this is
+
+Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
+
+| Concern | API |
+| --- | --- |
+| Password hashing | `new_argon2_hasher`, `Hasher.hash`, `Hasher.verify`, `Argon2Hasher.needs_rehash` |
+| Credential check | `authenticate`, `Credential` |
+| Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
+| Storage | `TokenStore`, `new_sqlite_store`, `new_memory_store` |
+| Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
+| E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
+| CSRF | `SessionState.csrf_token`, `csrf_verify` |
+| Errors | `Error`, `ErrorKind`, `kind_of` |
+
+## What this is not
+
+No HTTP, no cookies, no routes, no HTML, no translations, no rate limiting, no
+database migrations, no user model. Those belong to the application: cookie
+flags, page markup, translated messages and throttling policy differ per project,
+and shipping them here would force every consumer into one shape.
+
+Errors carry a machine-readable `ErrorKind`, never a user-facing string. A
+missing, malformed or expired value is not an error — it is a `SessionLookup`
+with a `miss` — so the error channel stays reserved for a store that could not
+answer:
+
+```v
+lookup := sessions.validate(cookie) or {
+	// The store failed: answer 503, do not log the user out.
+	eprintln(err.msg())
+	return ctx.server_error('temporarily unavailable')
+}
+state := lookup.state or { return ctx.redirect('/log-in') }
+```
+
+## Install
+
+```sh
+v install <git-url>
+```
+
+Or drop the directory into `~/.vmodules/authkit` for local work.
+
+## Ports
+
+`Hasher` is the password-hashing port. `Argon2Hasher` is the default
+implementation; supply your own when existing data is bcrypt or PBKDF2:
+
+```v
+pub interface Hasher {
+	hash(password string) !string
+	verify(verifier string, password string) bool
+}
+```
+
+`verify` with an empty verifier always returns false **after** running the full
+derivation. `Argon2Hasher` derives a decoy verifier from its own cost parameters
+at construction, so an unknown account and a wrong password take the same time.
+
+`TokenStore` is the persistence port. It only moves rows; hashing and policy live
+above it, so the same code runs on SQLite, Postgres or memory. `find` is
+non-mut, the rest are not, and a lookup reports absence as a value rather than as
+an error:
+
+```v
+pub struct MaybeToken {
+pub:
+	token ?Token
+}
+
+pub interface TokenStore {
+	find(value string, context string) !MaybeToken
+mut:
+	insert(t NewToken) !
+	delete(value string, context string) !
+	delete_all(user_id string) !
+	delete_expired(before string) !
+}
+```
+
+The row is an option inside a struct rather than a bare `?Token`, because the
+two channels cannot be merged: a plain option would fold "no such row" and "the
+database is down" into the same `none`, and the session and e-mail-token helpers
+would report an outage as a wrong password or a dead link. V has no `!?T` — a
+return type is either an option or a result — so the option travels inside the
+result. Unpacking stays checked: reading the row requires an `or` block, so a
+caller cannot fall through to a zero value by accident.
+
+```v
+found := store.find(digest, authkit.session_context)!
+token := found.token or { return no_such_token() }
+```
+
+A store instance belongs to one unit of work and is used by one thread at a time:
+it is normally bound to a single connection or transaction, and the caller rebinds
+it per unit. The interface does not require thread safety, and a lock inside a
+store could not provide it anyway — rotating a session spans a delete and an
+insert that must be atomic together, which is the transaction's job. `MemoryStore`
+is the exception: it guards its rows with a read-write lock, because a
+single-process application is still a multi-threaded server.
+
+```v
+mut db := sqlite.connect(path)!
+mut store := authkit.new_sqlite_store(db, 'auth_tokens')!
+store.create_table()!
+
+mut port := authkit.TokenStore(store)
+```
+
+`SqliteStore.with_db` returns the same store bound to another connection, keeping
+the probed column list. Applications that lease a connection per unit of work
+build one store at startup and rebind it per request, so the schema probe runs
+once:
+
+```v
+mut unit := repo.read()!
+mut store := state.tokens.with_db(unit.db)
+mut port := authkit.TokenStore(store)
+```
+
+`Token` has two optional columns beyond the minimum: `expires_at` and
+`metadata` (whatever a custom store needs — ip, user agent). The SQLite adapter
+probes the table on construction and on `create_table`, then writes only the
+columns that exist, so it can be pointed at a table that predates either field.
+Reads of a missing column yield an empty value, and the session and e-mail-token
+helpers fall back to the configured window in that case.
+
+## User ids
+
+Every `user_id` in this package is a `string`. An integer id is stringified at the
+call site (`user.id.str()`) and parsed back when the application needs a number.
+That keeps the package usable with uuid, ulid and integer keys without a generic
+type parameter threaded through every signature, and it matches what the
+ecosystem does (JWT `sub`, Lucia `userId`, better-auth `userId`). Stores persist
+the value as text; SQLite column affinity converts a stringified integer on an
+`INTEGER` column on its own, so an existing schema keeps working.
+
+## Credentials
+
+```v
+id := authkit.authenticate(hasher, fn [mut tx] (email string) ?authkit.Credential {
+	user := find_user(mut tx.db, email) or { return none }
+	return authkit.Credential{
+		user_id:  user.id.str()
+		verifier: user.hashed_password
+	}
+}, email, password) or { return bad_credentials() }
+```
+
+The lookup callback keeps the decoy rule inside the library: the hasher always
+runs, including for unknown addresses and password-less (magic-link) accounts, so
+the endpoint does not leak which accounts exist through its response time.
+
+When cost parameters are raised, upgrade stored verifiers after a successful
+login — that is the only moment the plaintext is available:
+
+```v
+if hasher.needs_rehash(user.hashed_password or { '' }) {
+	update_password_hash(mut tx.db, user.id, hasher.hash(password)!)!
+}
+```
+
+## Sessions
+
+`Sessions` binds a store, a configuration and a clock, so call sites neither pass
+four arguments nor reimplement the renewal rule. `validate` and
+`validate_deferred` return a `SessionLookup`, whose `state` is an option: reading
+it requires an `or` block, so a caller cannot use a zero value as if it were a
+session. `miss` says why there is none — `.malformed`, `.expired` or `.unknown` —
+which is what an audit or a metric wants, and `found()` is the shorthand check:
+
+```v
+mut port := authkit.TokenStore(store)
+mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)
+
+// login
+state := sessions.start(user.id.str())!
+ctx.set_cookie(name: 'session', value: state.renewed_token,
+	http_only: true, same_site: .same_site_lax_mode, max_age: state.max_age_seconds)
+
+// every request
+lookup := sessions.validate(cookie) or { return unavailable() }
+state := lookup.state or { return anonymous() }
+if state.renewed_token != '' {
+	// an aged session was rotated: write the new value back
+	ctx.set_cookie(name: 'session', value: state.renewed_token, ...)
+}
+if !state.fresh {
+	// sudo window expired, ask for the password again
+}
+
+// logout / password change
+sessions.end(cookie)!
+sessions.revoke_all(user.id.str())!
+```
+
+`SessionState` fields:
+
+- `session` — `user_id` (a string, see below), `inserted_at`, `authenticated_at`;
+  never the raw token.
+- `renewed_token` — empty while the cookie is current, the new raw value when the
+  session was rotated. `validate` rotates transparently at
+  `reissue_after_days`, which invalidates a stolen cookie on the owner's next
+  request.
+- `fresh` — authenticated within `cfg.sudo_minutes` (default 20). For another
+  window use `sessions.is_fresh(session, minutes)`.
+- `expires_at`, `max_age_seconds` — the same instant in two shapes, so the cookie
+  cannot outlive the row. `max_age_seconds` counts down from the recorded expiry.
+- `csrf_token` — the token a form of this session carries; see below.
+
+The expiry is fixed when the token is issued, not computed from the config at
+read time. That is deliberate: raising `validity_days` must not resurrect old
+sessions, and lowering it must not kill live ones. A store that cannot persist
+`expires_at` (a table with its own schema) falls back to
+`inserted_at + validity_days`.
+
+When the rotation has to be atomic with the application's own statements,
+`validate_deferred` reports `renew_due` instead of writing, and `rotate` performs
+it inside whatever unit of work the caller opened:
+
+```v
+state := sessions.validate_deferred(cookie) or { return anonymous() }
+if state.renew_due {
+	mut unit := repo.write()!
+	rotated := sessions_in_unit.rotate(cookie, state.session)!
+	unit.commit()!
+}
+```
+
+`new_sessions_with_clock` injects the clock; tests use it to step through days.
+`purge_expired` is conservative by design: it drops rows whose expiry is older
+than the validity window, so a row carrying a longer explicit expiry is never
+removed early.
+
+## CSRF
+
+The token is a random value stored in the session row's `metadata`, so it is
+issued once, costs nothing per request, and lives exactly as long as the session:
+logging in and rotating the session both replace it, ending the session kills it.
+`csrf_verify` is the constant-time check, and an empty expected value never
+matches, so a store that did not persist the metadata fails closed:
+
+```v
+// render a form
+<input type="hidden" name="_csrf" value="${state.csrf_token}">
+
+// an unsafe request
+submitted := ctx.req.header_custom('X-CSRF-Token')
+if !authkit.csrf_verify(state.csrf_token, submitted) {
+	return ctx.fail(status: 403, message: 'invalid csrf token')
+}
+```
+
+Nothing here knows what a form, a header or a 403 is: which unsafe methods to
+guard, where the token travels and how the rejection is rendered are the
+application's decisions, and the same policy differs between a server-rendered
+form and a JSON client. A token is not rotated on a timer, only with the session
+it belongs to, so a form stays valid for as long as the session behind it does.
+
+Storing the token rather than deriving it is a measured choice
+(`env AUTHKIT_BENCH=1 v -prod -stats test csrf_bench_test.v`, three runs,
+macOS arm64): the check costs **91–107 ns**, while deriving the token per request
+would cost **1 812–1 834 ns** with HMAC or **574–591 ns** with a plain SHA-256.
+A derivation runs on every validated request; the stored token is written once,
+when the session is issued.
+
+## E-mail tokens
+
+Contexts isolate flows: a value issued for `login` cannot open a session or
+change an address. Preconfigured flows ship as constants —
+`login_token_config`, `update_email_token_config`, `reset_password_token_config`.
+
+```v
+issued := authkit.issue_email_token(mut store, user.id.str(), user.email,
+	authkit.reset_password_token_config, time.now())!
+send_mail(user.email, '/users/reset-password/' + issued.token)
+
+// confirmation page: read without consuming
+token := authkit.peek_email_token(mut store, url_value,
+	authkit.reset_password_token_config, now)!
+// form submission: consume
+token = authkit.consume_email_token(mut store, url_value,
+	authkit.reset_password_token_config, now)!
+if !token.matches_email(user.email) {
+	// the address changed after the link was sent
+}
+```
+
+`sent_to` is bound to the token, so a link mailed to an old address stops
+working after an address change. `consume_email_token` deletes the row in the
+same call, which is what makes magic links and reset links single use.
+
+## Tokens
+
+A raw token is 32 random bytes, base64url-encoded, 43 characters. Only its
+SHA-256 digest is persisted, so a leaked table does not expose live sessions or
+working magic links. `decode_token` rejects anything that does not round-trip to
+32 bytes, so malformed input never reaches a lookup.
+
+## Timestamps
+
+`now_iso(t)` formats ISO-8601 UTC with microseconds. The session facade takes the
+clock from its constructor; the free functions take `now` as an argument. Either
+way a request handles one consistent instant and tests are deterministic.
+
+## Versioning
+
+`Token` and `NewToken` are a frozen core for 0.x: the field set is part of the
+`TokenStore` contract, so adding a field breaks every custom store. New
+application-specific data goes into `metadata`, which needs no interface change.
+Anything else waits for 1.0.
+
+0.2.0 breaks two signatures on purpose, both to stop an outage from being
+reported as a bad password: `TokenStore.find` returns `!MaybeToken` instead of
+`?Token`, and `Sessions.validate`/`validate_deferred` return `!SessionLookup`
+instead of `?SessionState`.
+
+## Security notes
+
+- Verifiers are Argon2id PHC strings, compatible with `argon2_elixir`.
+- Token digests only; no plaintext token ever reaches the database.
+- Uniform login timing through the decoy verifier and `authenticate`.
+- Single-use e-mail tokens with per-context isolation and expiry.
+- Session rotation invalidates a stolen cookie at the owner's next request.
+- CSRF tokens are random per session, compared in constant time and fail closed
+  when the store did not persist them.
+- Rate limiting and lockout are the application's job: they need shared state the
+  library cannot assume.
