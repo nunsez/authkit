@@ -1,7 +1,8 @@
 module authkit
 
 // Token contexts. Applications may use their own strings; the helpers in this
-// module understand these four.
+// module understand these four, and remember-me and API keys add their own
+// constants (remember_context, api_key_context).
 pub const session_context = 'session'
 pub const login_context = 'login'
 pub const update_email_context = 'change'
