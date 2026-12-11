@@ -131,6 +131,17 @@ missing column as false; a table that does not exist yet reports both, because
 `create_table` would create them. Reading, listing and scoped deletion are part
 of the port, so they are not capabilities — every implementation supports them.
 
+### Growing the port
+
+The port grows as one interface, not as optional side interfaces. V has no
+default methods, so a `ListableStore` or `UpdatableStore` would force a type
+assertion at every call site and let an adapter silently omit an operation; one
+`TokenStore` keeps every implementation complete by construction. The price is
+that adding a method breaks every custom store, so port changes are batched into
+one release — `0.3.0` carries `list`, `update`, the context argument of
+`delete_all` and `capabilities` together — and a custom store is updated once
+per batch, not once per method.
+
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the
 database is down" into the same `none`, and the session and e-mail-token helpers
