@@ -69,6 +69,11 @@ pub:
 // failure that the surrounding `!` reports.
 pub interface TokenStore {
 	find(value string, context string) !MaybeToken
+	// list returns every row of a user, newest first. An empty context matches
+	// every context, so an admin view can enumerate all of them; a non-empty one
+	// restricts the result. A user with no rows yields an empty list, not an
+	// error: absence is a value, as it is for find.
+	list(user_id string, context string) ![]Token
 mut:
 	insert(t NewToken) !
 	delete(value string, context string) !

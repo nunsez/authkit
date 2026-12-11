@@ -72,6 +72,30 @@ pub fn (s &MemoryStore) find(value string, context string) !MaybeToken {
 	return MaybeToken{}
 }
 
+// list returns copies of a user's rows, newest first. An empty context matches
+// every context. Metadata is copied, so a caller cannot reach into the store.
+pub fn (s &MemoryStore) list(user_id string, context string) ![]Token {
+	s.state.mu.rlock()
+	defer {
+		s.state.mu.runlock()
+	}
+	mut out := []Token{cap: s.state.rows.len}
+	for i := s.state.rows.len - 1; i >= 0; i-- {
+		row := s.state.rows[i]
+		if row.user_id != user_id {
+			continue
+		}
+		if context != '' && row.context != context {
+			continue
+		}
+		out << Token{
+			...row
+			metadata: row.metadata.clone()
+		}
+	}
+	return out
+}
+
 // delete removes the row for a digest and a context. A missing row is not an
 // error, which keeps logout idempotent.
 pub fn (mut s MemoryStore) delete(value string, context string) ! {

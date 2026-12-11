@@ -126,6 +126,55 @@ fn test_sqlite_store_delete_and_delete_all() {
 	assert store.find(first, session_context)!.token == none
 }
 
+fn test_sqlite_store_lists_a_users_rows_by_context() {
+	mut store, _ := new_test_sqlite_store()!
+	for context in [session_context, session_context, update_email_context] {
+		store.insert(NewToken{
+			user_id:     '1'
+			value:       hash_token(random_token()!)
+			context:     context
+			inserted_at: now_iso(new_test_time(0))
+		})!
+	}
+	store.insert(NewToken{
+		user_id:     '2'
+		value:       hash_token(random_token()!)
+		context:     session_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	sessions := store.list('1', session_context)!
+	assert sessions.len == 2, 'context filter returned ${sessions.len} rows'
+	for row in sessions {
+		assert row.context == session_context
+		assert row.user_id == '1'
+	}
+	all := store.list('1', '')!
+	assert all.len == 3, 'an empty context must match every context, got ${all.len}'
+	assert store.list('3', '')!.len == 0, 'an unknown user must yield an empty list'
+}
+
+fn test_sqlite_store_lists_newest_first() {
+	mut store, _ := new_test_sqlite_store()!
+	first := hash_token(random_token()!)
+	second := hash_token(random_token()!)
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       first
+		context:     session_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       second
+		context:     session_context
+		inserted_at: now_iso(new_test_time(1))
+	})!
+	rows := store.list('1', session_context)!
+	assert rows.len == 2
+	assert rows[0].value == second, 'the newest row must come first'
+	assert rows[1].value == first
+}
+
 fn test_sqlite_store_delete_expired() {
 	mut store, _ := new_test_sqlite_store()!
 	old := hash_token(random_token()!)

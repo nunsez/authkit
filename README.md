@@ -76,6 +76,7 @@ pub:
 
 pub interface TokenStore {
 	find(value string, context string) !MaybeToken
+	list(user_id string, context string) ![]Token
 mut:
 	insert(t NewToken) !
 	delete(value string, context string) !
@@ -83,6 +84,10 @@ mut:
 	delete_expired(before string) !
 }
 ```
+
+`list` returns a user's rows newest first; an empty context matches every
+context, so an "active sessions / devices" view filters by
+`authkit.session_context` while an admin view passes `''`.
 
 The row is an option inside a struct rather than a bare `?Token`, because the
 two channels cannot be merged: a plain option would fold "no such row" and "the

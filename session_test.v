@@ -291,6 +291,12 @@ pub fn (s &FailingStore) find(value string, context string) !MaybeToken {
 	})
 }
 
+pub fn (s &FailingStore) list(user_id string, context string) ![]Token {
+	return IError(Error{
+		kind: .store_failure
+	})
+}
+
 pub fn (mut s FailingStore) insert(t NewToken) ! {
 	return IError(Error{
 		kind: .store_failure

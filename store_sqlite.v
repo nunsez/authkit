@@ -153,6 +153,26 @@ pub fn (s &SqliteStore) find(value string, context string) !MaybeToken {
 	}
 }
 
+// list returns a user's rows, newest first. An empty context matches every
+// context, so the filter is optional rather than a separate query.
+pub fn (s &SqliteStore) list(user_id string, context string) ![]Token {
+	rows := if context == '' {
+		s.db.exec_param_many('SELECT * FROM ${s.table} WHERE user_id = ? ORDER BY id DESC;', [
+			user_id,
+		]) or { return failure(err) }
+	} else {
+		s.db.exec_param_many('SELECT * FROM ${s.table}
+			WHERE user_id = ? AND context = ? ORDER BY id DESC;', [user_id, context]) or {
+			return failure(err)
+		}
+	}
+	mut out := []Token{cap: rows.len}
+	for row in rows {
+		out << token_from_row(row)
+	}
+	return out
+}
+
 // delete removes the row for a digest and a context. A missing row is not an
 // error, which keeps logout idempotent.
 pub fn (mut s SqliteStore) delete(value string, context string) ! {
