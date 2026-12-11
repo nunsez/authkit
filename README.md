@@ -19,6 +19,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
 | API keys | `issue_api_key`, `verify_api_key`, `revoke_api_key`, `revoke_api_keys` |
 | CSRF | `SessionState.csrf_token`, `csrf_verify` |
+| Secret comparison | `secure_compare` |
 | Errors | `Error`, `ErrorKind`, `kind_of`, `code_of` |
 
 ## What this is not
@@ -398,7 +399,10 @@ The token is a random value stored in the session row's `metadata`, so it is
 issued once, costs nothing per request, and lives exactly as long as the session:
 logging in and rotating the session both replace it, ending the session kills it.
 `csrf_verify` is the constant-time check, and an empty expected value never
-matches, so a store that did not persist the metadata fails closed:
+matches, so a store that did not persist the metadata fails closed. The
+comparison itself is `secure_compare`, exported for a consumer that compares its
+own secret — an API key, a reset token, a signature — instead of `==`, which
+stops at the first differing byte and leaks the matching prefix through timing:
 
 ```v
 // render a form

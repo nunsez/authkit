@@ -1,7 +1,5 @@
 module authkit
 
-import crypto.subtle
-
 // csrf_metadata_key is the session row metadata key that carries the token. The
 // value is part of the stored row, not of the public contract: a caller reads the
 // token from `SessionState.csrf_token`.
@@ -28,5 +26,5 @@ pub fn csrf_verify(expected string, submitted string) bool {
 	if expected == '' || submitted == '' {
 		return false
 	}
-	return subtle.constant_time_compare(expected.bytes(), submitted.bytes()) == 1
+	return secure_compare(expected.bytes(), submitted.bytes())
 }
