@@ -83,7 +83,10 @@ pub fn (mut s MemoryStore) update(id int, patch TokenPatch) !MaybeToken {
 		}
 		s.state.rows[i] = updated
 		return MaybeToken{
-			token: updated
+			token: Token{
+				...updated
+				metadata: updated.metadata.clone()
+			}
 		}
 	}
 	return MaybeToken{}
