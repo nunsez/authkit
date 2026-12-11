@@ -37,6 +37,11 @@ fn main() {
 		flow: cmd('v', 'check-md', '.', '-hide-warnings')
 	)
 	ctx.add_flow(
+		id:   'docs'
+		help: 'render the public API reference to bin/docs'
+		flow: cmd('v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', '.')
+	)
+	ctx.add_flow(
 		id:   'check'
 		help: 'the fast gate: no-thread-state, check-md, fmt, vet, test'
 		pre:  [

@@ -529,6 +529,12 @@ working magic links. `decode_token` rejects anything that does not round-trip to
 clock from its constructor; the free functions take `now` as an argument. Either
 way a request handles one consistent instant and tests are deterministic.
 
+## API reference
+
+Every public symbol has a doc comment, and `v run make.vsh docs` renders them to
+`bin/docs/authkit.md` (gitignored). That output is the reference: it is generated
+from the code, so it cannot drift from it.
+
 ## Versioning
 
 `Token` and `NewToken` are a frozen core for 0.x: the field set is part of the
