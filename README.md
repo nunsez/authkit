@@ -325,6 +325,46 @@ if state.renew_due {
 than the validity window, so a row carrying a longer explicit expiry is never
 removed early.
 
+## Observability
+
+`SessionConfig.observer` receives lifecycle events. Every callback is optional;
+the zero value observes nothing:
+
+```v
+pub struct SessionObserver {
+pub:
+	on_start       ?fn (user_id string)
+	on_rotate      ?fn (user_id string)
+	on_end         ?fn (user_id string)
+	on_miss        ?fn (miss SessionMiss)
+	on_store_error ?fn (err IError)
+}
+```
+
+`on_start` fires when a session is issued, `on_rotate` when an aged session is
+replaced, `on_end` when `end` deletes one, `on_miss` when validation rejects a
+value (the `SessionMiss` says why), and `on_store_error` whenever a store call
+fails. The error still reaches the caller unchanged, so observation never turns
+an outage into an anonymous visitor.
+
+The guarantee, and what it does not promise:
+
+- A callback runs **synchronously**, inside the caller's unit of work, before the
+  method returns.
+- A callback **must not change a result**. It cannot see or alter what the method
+  returns, and it must not write to the same store: a transaction is the
+  caller's.
+- A callback **may be called more than once**. If the caller retries the whole
+  unit of work — a rolled-back transaction, a retried request — every event of
+  the attempt is delivered again, so an observer that counts must be idempotent
+  or keyed by the event it counts.
+- `revoke_all` reports nothing per session: a bulk revocation is not one logout,
+  and firing `on_end` once would misattribute it. `purge_expired` reports
+  nothing either. `end` reads the row before deleting it, because `on_end`
+  carries the user id.
+- No observer means no callbacks: each event is one nil check, and the hot path
+  allocates nothing for observation.
+
 ## CSRF
 
 The token is a random value stored in the session row's `metadata`, so it is
