@@ -15,6 +15,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
 | Storage | `TokenStore`, `new_sqlite_store`, `new_memory_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
+| Client binding | `hash_client` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
 | Remember me | `issue_remember_token`, `consume_remember_token`, `revoke_remember_tokens` |
 | API keys | `issue_api_key`, `verify_api_key`, `revoke_api_key`, `revoke_api_keys` |
@@ -352,6 +353,12 @@ if state.renew_due {
 `purge_expired` is conservative by design: it drops rows whose expiry is older
 than the validity window, so a row carrying a longer explicit expiry is never
 removed early.
+
+Optional device binding uses `hash_client`: store the fingerprint in the
+session's `metadata` at issue and compare it on a request. It is a deterministic,
+truncated digest of the user agent and IP, not a secret, and enforcing it is the
+application's policy — a changed IP is normal for a mobile client, so binding
+every session to it locks users out.
 
 ## Observability
 
