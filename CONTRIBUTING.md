@@ -151,6 +151,9 @@ A change touching any of these needs a test that fails without it:
   once.
 - `MemoryStore` guards its rows with a `sync.RwMutex` because it is the store a single-process,
   multi-threaded application picks. It is the documented exception, not the pattern to copy.
+- A new adapter runs the shared contract suite: add a factory to `store_contract_test.v` and call
+  `run_store_contract`. What is specific to the adapter — schema probing, a legacy table,
+  concurrency — stays in the adapter's own test file.
 
 ## Tests
 

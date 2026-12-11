@@ -60,52 +60,6 @@ fn test_sqlite_store_defaults_and_rejects_unsafe_table_names() {
 	}
 }
 
-fn test_sqlite_store_insert_and_find() {
-	mut store, _ := new_test_sqlite_store()!
-	raw := random_token()!
-	store.insert(NewToken{
-		user_id:          '7'
-		value:            hash_token(raw)
-		context:          session_context
-		authenticated_at: now_iso(new_test_time(0))
-		inserted_at:      now_iso(new_test_time(0))
-	})!
-	found := store.find(hash_token(raw), session_context)!.token or { panic('row not found') }
-	assert found.user_id == '7'
-	assert found.context == session_context
-	assert found.sent_to == none
-	assert found.authenticated_at != none
-	assert found.inserted_at != ''
-	assert found.id > 0
-}
-
-fn test_sqlite_store_scopes_lookups_by_context() {
-	mut store, _ := new_test_sqlite_store()!
-	value := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '7'
-		value:       value
-		context:     login_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	assert store.find(value, session_context)!.token == none
-	assert store.find(value, login_context)!.token != none
-}
-
-fn test_sqlite_store_keeps_sent_to() {
-	mut store, _ := new_test_sqlite_store()!
-	value := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '7'
-		value:       value
-		context:     update_email_context
-		sent_to:     'new@example.com'
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	found := store.find(value, update_email_context)!.token or { panic('row not found') }
-	assert found.sent_to or { '' } == 'new@example.com'
-}
-
 fn test_sqlite_store_enforces_the_unique_context_token_index() {
 	mut store, _ := new_test_sqlite_store()!
 	value := hash_token(random_token()!)
@@ -121,61 +75,6 @@ fn test_sqlite_store_enforces_the_unique_context_token_index() {
 		return
 	}
 	assert false, 'a duplicate token was inserted'
-}
-
-fn test_sqlite_store_delete_and_delete_all() {
-	mut store, _ := new_test_sqlite_store()!
-	first := hash_token(random_token()!)
-	second := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       first
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       second
-		context:     login_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.insert(NewToken{
-		user_id:     '2'
-		value:       hash_token(random_token()!)
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.delete(first, session_context)!
-	assert store.find(first, session_context)!.token == none
-	store.delete_all('1', login_context)!
-	assert store.find(second, login_context)!.token == none
-	assert store.find(first, session_context)!.token == none
-}
-
-fn test_sqlite_store_delete_all_is_scoped_to_one_context() {
-	// "Log out everywhere" must not kill a pending reset or e-mail-change token.
-	mut store, _ := new_test_sqlite_store()!
-	reset := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       hash_token(random_token()!)
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       reset
-		context:     reset_password_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.delete_all('1', session_context)!
-	assert store.find(reset, reset_password_context)!.token != none, 'a reset token was revoked with the sessions'
-	if _ := store.delete_all('1', '') {
-		assert false, 'an empty context must be rejected'
-	} else {
-		assert kind_of(err) == .wrong_context
-	}
-	assert store.find(reset, reset_password_context)!.token != none, 'a rejected delete_all must not remove anything'
 }
 
 fn test_sqlite_store_counts_its_rows() {
@@ -210,93 +109,6 @@ fn test_sqlite_store_reports_its_capabilities() {
 	assert !legacy.metadata, 'a legacy table must report missing metadata'
 }
 
-fn test_sqlite_store_lists_a_users_rows_by_context() {
-	mut store, _ := new_test_sqlite_store()!
-	for context in [session_context, session_context, update_email_context] {
-		store.insert(NewToken{
-			user_id:     '1'
-			value:       hash_token(random_token()!)
-			context:     context
-			inserted_at: now_iso(new_test_time(0))
-		})!
-	}
-	store.insert(NewToken{
-		user_id:     '2'
-		value:       hash_token(random_token()!)
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	sessions := store.list('1', session_context)!
-	assert sessions.len == 2, 'context filter returned ${sessions.len} rows'
-	for row in sessions {
-		assert row.context == session_context
-		assert row.user_id == '1'
-	}
-	all := store.list('1', '')!
-	assert all.len == 3, 'an empty context must match every context, got ${all.len}'
-	assert store.list('3', '')!.len == 0, 'an unknown user must yield an empty list'
-}
-
-fn test_sqlite_store_lists_newest_first() {
-	mut store, _ := new_test_sqlite_store()!
-	first := hash_token(random_token()!)
-	second := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       first
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       second
-		context:     session_context
-		inserted_at: now_iso(new_test_time(1))
-	})!
-	rows := store.list('1', session_context)!
-	assert rows.len == 2
-	assert rows[0].value == second, 'the newest row must come first'
-	assert rows[1].value == first
-}
-
-fn test_sqlite_store_update_changes_only_the_patched_fields() {
-	mut store, _ := new_test_sqlite_store()!
-	value := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:          '1'
-		value:            value
-		context:          session_context
-		authenticated_at: now_iso(new_test_time(0))
-		inserted_at:      now_iso(new_test_time(0))
-		expires_at:       now_iso(new_test_time(1))
-		metadata:         {
-			'ip': '127.0.0.1'
-		}
-	})!
-	row := store.find(value, session_context)!.token or { panic('row not found') }
-	updated := store.update(row.id, TokenPatch{
-		expires_at: now_iso(new_test_time(48))
-		metadata:   {
-			'last_seen': '2026-01-02T00:00:00.000000Z'
-		}
-	})!.token or { panic('row not found after update') }
-	assert updated.id == row.id
-	assert updated.expires_at or { '' } == now_iso(new_test_time(48))
-	assert updated.authenticated_at or { '' } == now_iso(new_test_time(0)), 'an unpatched field changed'
-	assert updated.metadata['last_seen'] != '', 'the patched metadata was lost'
-	assert 'ip' !in updated.metadata, 'metadata must be replaced, not merged'
-}
-
-fn test_sqlite_store_update_reports_a_missing_row() {
-	mut store, _ := new_test_sqlite_store()!
-	missing := store.update(999, TokenPatch{
-		expires_at: now_iso(new_test_time(1))
-	})!
-	assert missing.token == none, 'a missing id must yield none, not an error'
-	unchanged := store.update(999, TokenPatch{})!
-	assert unchanged.token == none
-}
-
 fn test_sqlite_store_update_refuses_a_missing_column() {
 	// A store pointed at an old table must report the mismatch, not drop the write.
 	db := sqlite.connect(':memory:')!
@@ -324,27 +136,6 @@ fn test_sqlite_store_update_refuses_a_missing_column() {
 	}
 }
 
-fn test_sqlite_store_delete_expired() {
-	mut store, _ := new_test_sqlite_store()!
-	old := hash_token(random_token()!)
-	fresh := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       old
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-	})!
-	store.insert(NewToken{
-		user_id:     '1'
-		value:       fresh
-		context:     session_context
-		inserted_at: now_iso(new_test_time(24))
-	})!
-	store.delete_expired(now_iso(new_test_time(1)))!
-	assert store.find(old, session_context)!.token == none
-	assert store.find(fresh, session_context)!.token != none
-}
-
 fn test_sqlite_store_backs_the_session_facade() {
 	mut store, _ := new_test_sqlite_store()!
 	mut port := TokenStore(store)
@@ -361,24 +152,6 @@ fn test_sqlite_store_backs_the_session_facade() {
 	assert state.session.user_id == '42'
 	in_an_hour.end(started.renewed_token)!
 	assert !in_an_hour.validate(started.renewed_token)!.found()
-}
-
-fn test_sqlite_store_roundtrips_metadata() {
-	mut store, _ := new_test_sqlite_store()!
-	value := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '7'
-		value:       value
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-		metadata:    {
-			'ip':         '127.0.0.1'
-			'user_agent': 'test'
-		}
-	})!
-	found := store.find(value, session_context)!.token or { panic('row not found') }
-	assert found.metadata['ip'] == '127.0.0.1'
-	assert found.metadata['user_agent'] == 'test'
 }
 
 fn test_sqlite_store_reads_a_table_without_the_metadata_column() {
@@ -405,24 +178,6 @@ fn test_sqlite_store_reads_a_table_without_the_metadata_column() {
 	found := store.find(value, session_context)!.token or { panic('row not found') }
 	assert found.user_id == '7'
 	assert found.metadata.len == 0
-}
-
-fn test_sqlite_store_roundtrips_the_expiry() {
-	mut store, _ := new_test_sqlite_store()!
-	value := hash_token(random_token()!)
-	store.insert(NewToken{
-		user_id:     '7'
-		value:       value
-		context:     session_context
-		inserted_at: now_iso(new_test_time(0))
-		expires_at:  now_iso(new_test_time(24))
-	})!
-	found := store.find(value, session_context)!.token or { panic('row not found') }
-	assert found.expires_at or { '' } == now_iso(new_test_time(24))
-	store.delete_expired(now_iso(new_test_time(1)))!
-	assert store.find(value, session_context)!.token != none
-	store.delete_expired(now_iso(new_test_time(25)))!
-	assert store.find(value, session_context)!.token == none
 }
 
 fn test_sqlite_store_detects_columns_of_a_legacy_table() {
