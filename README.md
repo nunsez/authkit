@@ -13,7 +13,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Credential check | `authenticate`, `Credential` |
 | Password policy | `validate_password`, `PasswordPolicy` |
 | Token primitives | `random_token`, `encode_token`, `decode_token`, `hash_token` |
-| Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_memory_store`, `sqlite_store.new_store` |
+| Storage | `TokenStore`, `TokenPatch`, `StoreCapabilities`, `new_memory_store`, `sqlite_store.new_store`, `pg_store.new_store` |
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | Client binding | `hash_client` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
@@ -234,6 +234,28 @@ mut store := state.tokens.with_db(unit.db)
 mut port := authkit.TokenStore(store)
 ```
 
+PostgreSQL is the second adapter, `authkit.pg_store`, and it wraps a `db.pg` pool
+the same way:
+
+```v
+import authkit
+import authkit.pg_store
+import db.pg
+
+mut db := pg.connect_with_conninfo(dsn, pg.PoolConfig{})!
+mut store := pg_store.new_store(db, 'auth_tokens')!
+store.create_table()!
+
+mut port := authkit.TokenStore(store)
+```
+
+`db.pg` links libpq, so the package needs it at build time: `brew install libpq`
+on macOS, `libpq-dev` on Debian and Ubuntu. A consumer that does not import
+`authkit.pg_store` does not need it. The store borrows the pool and checks a
+connection out for the duration of one query. The repository's own gate skips the
+PostgreSQL tests when libpq is missing, and skips them when `AUTHKIT_PG_DSN` is
+unset even where libpq is present.
+
 `Token` has two optional columns beyond the minimum: `expires_at` and
 `metadata` (whatever a custom store needs — ip, user agent). The SQLite adapter
 probes the table on construction and on `create_table`, then writes only the
@@ -241,11 +263,11 @@ columns that exist, so it can be pointed at a table that predates either field.
 Reads of a missing column yield an empty value, and the session and e-mail-token
 helpers fall back to the configured window in that case.
 
-The reference schema is `sqlite_store/schema.sql`: the table, the unique
-`(context, token)` index, and the `user_id` and `expires_at` indexes.
-`SqliteStore.create_table` creates the same shape, and a test executes the file
-and compares the result, so a migration or another adapter can start from it
-without guessing.
+The reference schemas are `sqlite_store/schema.sql` and `pg_store/schema.sql`: the
+table, the unique `(context, token)` index, and the `user_id` and `expires_at`
+indexes. Each adapter's `create_table` creates the same shape, and a test executes
+the file and compares the result, so a migration or another adapter can start
+from it without guessing.
 
 ## User ids
 

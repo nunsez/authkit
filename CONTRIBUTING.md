@@ -12,8 +12,10 @@ defines the non-goals. This file is the process.
 - V 0.5.3 or newer (`v version`).
 - No dependencies. Every package imports only the V standard library: the root uses
   `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`, `encoding.base64`, `json2`,
-  `sync`, `time`, plus `os` in tests; `sqlite_store` adds `db.sqlite`. A new dependency needs the
-  author's decision before any code is written.
+  `sync`, `time`, plus `os` in tests; `sqlite_store` adds `db.sqlite`, and `pg_store` adds `db.pg`
+  and `strconv`. `db.pg` links libpq, so building `pg_store` needs the libpq development package
+  (`brew install libpq`, `libpq-dev`). A new dependency needs the author's decision before any code
+  is written.
 
 ## Before you send a change
 
@@ -34,15 +36,20 @@ A single flow can be rerun on its own, for example `v run make.vsh test`. `check
 - `vet` — `v vet -W .`: warnings are errors, so a public symbol without a doc comment fails the
   gate.
 - `test` — `v test .` with `@vlib` on the path. `v test .` is recursive and the only correct form;
-  `v test ./...` is rejected (`Unrecognized test file '...'`).
+  `v test ./...` is rejected (`Unrecognized test file '...'`). `db.pg` needs libpq at build time and
+  V cannot compile a package conditionally, so when libpq is missing the flow leaves `pg_store`
+  out, prints a skip notice and runs the remaining test files by path.
 - `examples` — runs every `examples/*/main.v` with the module path, so an example that stops
   compiling or running fails the gate.
 
 Two checks are deliberately outside the gate:
 
-- `v -prod test .` runs the same suite with library `assert`s stripped. Tests keep theirs, so an
-  invariant that only exists as an `assert` in non-test code is a bug this run would miss — do not
-  write one.
+- `v run make.vsh prod-test` runs the same suite with `-prod`, so library `assert`s are
+  stripped. Tests keep theirs, so an invariant that only exists as an `assert` in non-test code is
+  a bug this run would miss — do not write one.
+- `env AUTHKIT_PG_DSN=... v run make.vsh test` runs the PostgreSQL tests against a live server.
+  Without the variable they skip; with a bad one they fail. CI runs them in a separate job with a
+  `postgres:18` service.
 - `env AUTHKIT_BENCH=1 v -prod test csrf_bench_test.v` is the opt-in CSRF benchmark.
 
 `v build .` fails by design on a library root (`project must include a main module`). There is no
@@ -65,12 +72,14 @@ never by this package.
 
 ## Module layout
 
-`v.mod` says `name: 'authkit'`, and the repository is three packages:
+`v.mod` says `name: 'authkit'`, and the repository is four packages:
 
 - `authkit` at the root: the ports, the policy and `MemoryStore`. Sources are flat root files that
   say `module authkit`.
 - `sqlite_store/`: the SQLite adapter, `module sqlite_store`, imported as `authkit.sqlite_store`.
   It imports `authkit` and `db.sqlite`.
+- `pg_store/`: the PostgreSQL adapter, `module pg_store`, imported as `authkit.pg_store`. It imports
+  `authkit` and `db.pg`.
 - `storetest/`: the shared store contract suite, `module storetest`. It holds no library code, is
   imported by nobody, and is compiled only by `v test .`.
 
@@ -167,6 +176,9 @@ A change touching any of these needs a test that fails without it:
 - `sqlite_store.SqliteStore` borrows the caller's connection and never opens, closes or commits
   anything. Pool applications build one store at startup and rebind it with `with_db`, so the
   schema probe runs once.
+- `pg_store.PgStore` borrows the caller's `db.pg` pool. The pool checks a connection out for the
+  duration of one query, so a store is not tied to a single physical connection; a unit of work
+  that must be atomic uses the caller's transaction and a store built on that transaction's pool.
 - `MemoryStore` guards its rows with a `sync.RwMutex` because it is the store a single-process,
   multi-threaded application picks. It is the documented exception, not the pattern to copy.
 - A new adapter runs the shared contract suite: add a factory to `storetest/store_contract_test.v`
@@ -182,9 +194,12 @@ A change touching any of these needs a test that fails without it:
 - Deterministic time: a session test injects a clock through `new_sessions_with_clock` and a fixed
   `test_start` constant; the free functions take `now` as an argument. Tests never read the real
   clock, and no test sleeps.
-- Stores: the adapter's test helper opens `:memory:` (`sqlite_store/store_test.v`). There is no
-  socket, no network and no fixture database; the one data file is `sqlite_store/schema.sql`, which
-  the schema test executes.
+- Stores: the SQLite adapter's test helper opens `:memory:` (`sqlite_store/store_test.v`). The
+  PostgreSQL tests need a live server and run only when `AUTHKIT_PG_DSN` is set; an unset variable
+  skips them, a set one that cannot connect fails. They create and drop tables named
+  `authkit_test_*`, so point the variable at a scratch database. There is no socket, no network and
+  no fixture database beyond that; the data files are `sqlite_store/schema.sql` and
+  `pg_store/schema.sql`, which the schema tests execute.
 - Assert messages state the case first, then what was expected: `'table name "${name}" was
   accepted'`, `'a consumed token was accepted twice: ${second.user_id}'`.
 - A test that proves absence (no rotation, no write, no revocation) needs a counter or an
@@ -219,8 +234,8 @@ A change touching any of these needs a test that fails without it:
 ## Checklist
 
 - [ ] `v run make.vsh check` passes
-- [ ] `v -prod test .` passes (asserts stripped from library code)
-- [ ] `v doc -m -f md -o bin/docs .` renders
+- [ ] `v run make.vsh prod-test` passes (asserts stripped from library code)
+- [ ] `v run make.vsh docs` renders
 - [ ] new public symbols have doc comments
 - [ ] the change stays inside the boundary (no HTTP, cookies, user model, rate limiting)
 - [ ] `README.md` is updated when public behaviour changes
