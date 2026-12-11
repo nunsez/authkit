@@ -74,76 +74,46 @@ fn cmd(args ...string) imp.FlowFn {
 	}
 }
 
-// PgSupport describes whether db.pg can be compiled here. When libpq is
-// installed outside V's built-in search path, flags carries the -I/-L pair.
-struct PgSupport {
-	available bool
-	flags     []string
-}
-
-// pg_support reports whether the PostgreSQL adapter can be built on this
-// machine. db.pg needs libpq at build time, and V cannot compile a package
-// conditionally, so a missing libpq means the package is left out of the run
-// instead of failing the gate.
-fn pg_support() PgSupport {
-	if os.execute('pkg-config --exists libpq').exit_code == 0 {
-		return PgSupport{
-			available: true
-		}
+// pg_flags returns the flags db.pg needs, or none when libpq is not installed.
+// V cannot compile a package conditionally, so a missing libpq means the
+// pg_store tests are left out instead of failing the gate.
+fn pg_flags() ?[]string {
+	if os.execute('pkg-config --exists libpq 2>/dev/null').exit_code == 0 {
+		return []string{}
 	}
-	inc := os.execute('pg_config --includedir')
-	lib := os.execute('pg_config --libdir')
+	inc := os.execute('pg_config --includedir 2>/dev/null')
+	lib := os.execute('pg_config --libdir 2>/dev/null')
 	if inc.exit_code == 0 && lib.exit_code == 0 {
-		include_dir := inc.output.trim_space()
-		if os.exists(os.join_path(include_dir, 'libpq-fe.h')) {
-			return PgSupport{
-				available: true
-				flags:     ['-cflags', '-I${include_dir}', '-ldflags', '-L${lib.output.trim_space()}']
-			}
-		}
-	}
-	// V's own search paths: Homebrew libpq on macOS, libpq-dev on Linux, the
-	// bundled copy on Windows.
-	for dir in ['/opt/homebrew/opt/libpq/include', '/usr/local/opt/libpq/include',
-		'/usr/include/postgresql', os.join_path(@VEXEROOT, 'thirdparty/pg/libpq')] {
+		dir := inc.output.trim_space()
 		if os.exists(os.join_path(dir, 'libpq-fe.h')) {
-			return PgSupport{
-				available: true
-			}
+			return ['-cflags', '-I${dir}', '-ldflags', '-L${lib.output.trim_space()}']
 		}
 	}
-	return PgSupport{}
+	return none
 }
 
-// test_files_without_pg lists every test file outside pg_store, so the suite can
-// still run on a machine that cannot build db.pg.
+// test_files_without_pg lists the test files that do not need a driver.
 fn test_files_without_pg() []string {
 	pg_dir := os.join_path(@VMODROOT, 'pg_store') + os.path_separator
-	mut files := []string{}
-	for path in os.walk_ext(@VMODROOT, '_test.v') {
-		if !path.starts_with(pg_dir) {
-			files << path
-		}
-	}
-	return files
+	return os.walk_ext(@VMODROOT, '_test.v').filter(!it.starts_with(pg_dir))
 }
 
-// run_tests runs every test when libpq is available, and every test outside
-// pg_store when it is not.
+// run_tests runs the whole suite, or everything outside pg_store when libpq is
+// missing.
 fn run_tests(prod bool) ! {
-	pg := pg_support()
 	mut args := ['v']
-	args << pg.flags
+	mut targets := ['.']
+	if flags := pg_flags() {
+		args << flags
+	} else {
+		eprintln('libpq not found; skipping the pg_store tests')
+		targets = test_files_without_pg()
+	}
 	if prod {
 		args << '-prod'
 	}
 	args << ['-path', module_path, 'test']
-	if pg.available {
-		args << '.'
-	} else {
-		eprintln('libpq not found; skipping the pg_store tests')
-		args << test_files_without_pg()
-	}
+	args << targets
 	imp.system_args(args)!
 }
 
