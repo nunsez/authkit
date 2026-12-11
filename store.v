@@ -86,7 +86,7 @@ pub:
 //
 // A store instance belongs to one unit of work and is used by one thread at a
 // time: it is usually bound to a single connection or transaction, and the
-// caller rebinds it for each unit (see SqliteStore.with_db). The interface does
+// caller rebinds it for each unit (see sqlite_store.SqliteStore.with_db). The interface does
 // not require thread safety, and a lock inside a store could not provide it
 // anyway, because an operation like rotating a session spans a delete and an
 // insert that must be atomic together.
@@ -125,7 +125,8 @@ mut:
 	delete_expired(before string) !
 }
 
-// opt_str converts an empty SQL text value into none.
+// opt_str converts an empty string into none, which is what an optional column
+// reads back as.
 fn opt_str(s string) ?string {
 	return if s == '' { none } else { s }
 }

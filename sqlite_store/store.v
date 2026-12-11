@@ -1,14 +1,16 @@
-module authkit
+module sqlite_store
 
-import db.sqlite
+import authkit
+import db.sqlite as driver
 import json2
 
-// default_table is the table the SQLite adapter creates and queries.
+// default_table is the table the adapter creates and queries.
 pub const default_table = 'auth_tokens'
 
-// SqliteStore is a TokenStore backed by a SQLite connection. The connection is
-// owned by the caller: the store never opens, closes or commits anything, so it
-// composes with whatever transaction the application is already in.
+// SqliteStore is an authkit.TokenStore backed by a SQLite connection. The
+// connection is owned by the caller: the store never opens, closes or commits
+// anything, so it composes with whatever transaction the application is already
+// in.
 pub struct SqliteStore {
 pub:
 	table string
@@ -18,15 +20,15 @@ pub mut:
 	// a table created before expires_at or metadata were added.
 	columns []string
 mut:
-	db sqlite.DB
+	db driver.DB
 }
 
-// new_sqlite_store wraps an existing connection. An empty table name selects
+// new_store wraps an existing connection. An empty table name selects
 // default_table.
-pub fn new_sqlite_store(db sqlite.DB, table string) !SqliteStore {
+pub fn new_store(db driver.DB, table string) !SqliteStore {
 	name := if table == '' { default_table } else { table }
 	if !valid_identifier(name) {
-		return IError(Error{
+		return IError(authkit.Error{
 			kind:   .store_failure
 			detail: 'invalid table name "${name}"'
 		})
@@ -54,8 +56,8 @@ fn (mut s SqliteStore) probe() {
 
 // capabilities reports the optional columns the probed table has. A table that
 // does not exist yet reports both, because create_table would create them.
-pub fn (s &SqliteStore) capabilities() StoreCapabilities {
-	return StoreCapabilities{
+pub fn (s &SqliteStore) capabilities() authkit.StoreCapabilities {
+	return authkit.StoreCapabilities{
 		expires_at: s.has_column('expires_at')
 		metadata:   s.has_column('metadata')
 	}
@@ -90,7 +92,7 @@ fn valid_identifier(name string) bool {
 // probed column list. Pool-based applications build one store at startup and
 // rebind it to the connection they lease for a unit of work, so the schema probe
 // does not run on every request.
-pub fn (s &SqliteStore) with_db(db sqlite.DB) SqliteStore {
+pub fn (s &SqliteStore) with_db(db driver.DB) SqliteStore {
 	return SqliteStore{
 		table:   s.table
 		columns: s.columns.clone()
@@ -99,8 +101,8 @@ pub fn (s &SqliteStore) with_db(db sqlite.DB) SqliteStore {
 }
 
 // create_table creates the table and its indexes when they are missing. It
-// matches `schema/sqlite.sql`, which is the reference a migration or another
-// adapter copies; a test executes that file and compares the result.
+// matches `schema.sql` in this directory, which is the reference a migration
+// copies; a test executes that file and compares the result.
 pub fn (mut s SqliteStore) create_table() ! {
 	s.db.exec('CREATE TABLE IF NOT EXISTS ${s.table} (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -121,7 +123,7 @@ pub fn (mut s SqliteStore) create_table() ! {
 
 // insert writes a row, using only the columns the table has, so the store also
 // works against a table created before expires_at or metadata were added.
-pub fn (mut s SqliteStore) insert(t NewToken) ! {
+pub fn (mut s SqliteStore) insert(t authkit.NewToken) ! {
 	// Only the columns the table actually has are written, so a store also works
 	// against a table created before expires_at or metadata were added.
 	mut columns := ['user_id', 'token', 'context', 'inserted_at']
@@ -154,7 +156,7 @@ pub fn (mut s SqliteStore) insert(t NewToken) ! {
 // update applies a patch to a row and returns its new state. A patch that names
 // a column the table does not have is an error rather than a silent drop, so a
 // store pointed at an old table reports the mismatch instead of losing the write.
-pub fn (mut s SqliteStore) update(id int, patch TokenPatch) !MaybeToken {
+pub fn (mut s SqliteStore) update(id int, patch authkit.TokenPatch) !authkit.MaybeToken {
 	mut assignments := []string{}
 	mut values := []string{}
 	if value := patch.expires_at {
@@ -190,28 +192,28 @@ pub fn (mut s SqliteStore) update(id int, patch TokenPatch) !MaybeToken {
 
 // find_by_id returns the row with this id. An update reads it back, so the caller
 // sees the stored state rather than the patch it asked for.
-fn (s &SqliteStore) find_by_id(id int) !MaybeToken {
+fn (s &SqliteStore) find_by_id(id int) !authkit.MaybeToken {
 	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE id = ? LIMIT 1;', [
 		id.str(),
 	]) or { return failure(err) }
 	if rows.len == 0 {
-		return MaybeToken{}
+		return authkit.MaybeToken{}
 	}
-	return MaybeToken{
+	return authkit.MaybeToken{
 		token: token_from_row(rows[0])
 	}
 }
 
 fn missing_column(table string, column string) IError {
-	return IError(Error{
+	return IError(authkit.Error{
 		kind:   .store_failure
 		detail: 'table "${table}" has no ${column} column'
 	})
 }
 
 // len reports how many rows the table holds. Tests use it to assert revocation.
-// Unlike MemoryStore.len it returns a result, because counting is a query that a
-// broken connection can fail.
+// Unlike authkit.MemoryStore.len it returns a result, because counting is a query
+// that a broken connection can fail.
 pub fn (s &SqliteStore) len() !int {
 	rows := s.db.exec('SELECT COUNT(*) AS count FROM ${s.table};') or { return failure(err) }
 	if rows.len == 0 {
@@ -223,20 +225,20 @@ pub fn (s &SqliteStore) len() !int {
 // find returns the row for a digest and a context, or an empty `MaybeToken` when
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.
-pub fn (s &SqliteStore) find(value string, context string) !MaybeToken {
+pub fn (s &SqliteStore) find(value string, context string) !authkit.MaybeToken {
 	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE token = ? AND context = ? LIMIT 1;',
 		[value, context]) or { return failure(err) }
 	if rows.len == 0 {
-		return MaybeToken{}
+		return authkit.MaybeToken{}
 	}
-	return MaybeToken{
+	return authkit.MaybeToken{
 		token: token_from_row(rows[0])
 	}
 }
 
 // list returns a user's rows, newest first. An empty context matches every
 // context, so the filter is optional rather than a separate query.
-pub fn (s &SqliteStore) list(user_id string, context string) ![]Token {
+pub fn (s &SqliteStore) list(user_id string, context string) ![]authkit.Token {
 	rows := if context == '' {
 		s.db.exec_param_many('SELECT * FROM ${s.table} WHERE user_id = ? ORDER BY id DESC;', [
 			user_id,
@@ -247,7 +249,7 @@ pub fn (s &SqliteStore) list(user_id string, context string) ![]Token {
 			return failure(err)
 		}
 	}
-	mut out := []Token{cap: rows.len}
+	mut out := []authkit.Token{cap: rows.len}
 	for row in rows {
 		out << token_from_row(row)
 	}
@@ -283,8 +285,8 @@ pub fn (mut s SqliteStore) delete_expired(before string) ! {
 	}
 }
 
-fn token_from_row(row sqlite.Row) Token {
-	return Token{
+fn token_from_row(row driver.Row) authkit.Token {
+	return authkit.Token{
 		id:               row.get_int('id')
 		user_id:          row.get_string('user_id')
 		value:            row.get_string('token')
@@ -304,4 +306,30 @@ fn decode_metadata(raw string) map[string]string {
 		return map[string]string{}
 	}
 	return json2.decode[map[string]string](raw) or { map[string]string{} }
+}
+
+// opt_str converts an empty SQL text value into none.
+fn opt_str(s string) ?string {
+	return if s == '' { none } else { s }
+}
+
+// failure wraps a driver error into a store failure, which is the only error kind
+// an adapter reports. It mirrors authkit's own helper, which is private to that
+// package.
+fn failure(err IError) IError {
+	return IError(authkit.Error{
+		kind:   .store_failure
+		detail: err.msg()
+	})
+}
+
+// require_context rejects an empty context for an operation that writes. It
+// mirrors authkit's private helper; an adapter must enforce the same rule.
+fn require_context(context string, operation string) ! {
+	if context == '' {
+		return IError(authkit.Error{
+			kind:   .wrong_context
+			detail: '${operation} requires a context'
+		})
+	}
 }

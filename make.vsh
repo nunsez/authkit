@@ -39,7 +39,7 @@ fn main() {
 	ctx.add_flow(
 		id:   'docs'
 		help: 'render the public API reference to bin/docs'
-		flow: cmd('v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', '.')
+		flow: docs
 	)
 	ctx.add_flow(
 		id:   'examples'
@@ -66,6 +66,13 @@ fn main() {
 fn cmd(args ...string) imp.FlowFn {
 	return fn [args] (_ imp.Flow) ! {
 		imp.system_args(args)!
+	}
+}
+
+// docs renders every package, because the adapter is a package of its own.
+fn docs(_ imp.Flow) ! {
+	for package in ['.', 'sqlite_store'] {
+		imp.system_args(['v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', package])!
 	}
 }
 

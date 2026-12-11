@@ -98,11 +98,3 @@ pub fn (w Wrapped) msg() string {
 pub fn (w Wrapped) code() int {
 	return w.inner.code()
 }
-
-// failure wraps a lower-level error into a store_failure Error.
-fn failure(err IError) IError {
-	return IError(Error{
-		kind:   .store_failure
-		detail: err.msg()
-	})
-}

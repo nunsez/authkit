@@ -5,6 +5,7 @@
 module main
 
 import authkit
+import authkit.sqlite_store
 import db.sqlite
 import time
 
@@ -18,7 +19,7 @@ fn main() {
 fn run() ! {
 	// The store borrows the caller's connection; it never opens or commits.
 	db := sqlite.connect(':memory:')!
-	mut store := authkit.new_sqlite_store(db, '')!
+	mut store := sqlite_store.new_store(db, '')!
 	store.create_table()!
 	mut port := authkit.TokenStore(store)
 	mut sessions := authkit.new_sessions(mut port, authkit.default_session_config)
