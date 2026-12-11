@@ -547,6 +547,23 @@ reported as a bad password: `TokenStore.find` returns `!MaybeToken` instead of
 `?Token`, and `Sessions.validate`/`validate_deferred` return `!SessionLookup`
 instead of `?SessionState`.
 
+### Updating a custom store
+
+The port gained four members and one signature changed. A custom store needs
+them once; the rest of the package is unchanged:
+
+- `list(user_id string, context string) ![]Token` — return the user's rows newest
+  first, and treat an empty context as "every context".
+- `update(id int, patch TokenPatch) !MaybeToken` — apply the fields that are set,
+  leave the rest alone, and return `MaybeToken{}` for a missing id.
+- `delete_all(user_id string, context string) !` — the context is required;
+  return `.wrong_context` for an empty one instead of deleting every flow.
+- `capabilities() StoreCapabilities` — report the optional columns the backing
+  table can persist.
+
+The shared contract suite in `store_contract_test.v` is the definition of
+correct: add a factory and run it against the new adapter before trusting it.
+
 ## Security notes
 
 - Verifiers are Argon2id PHC strings, compatible with `argon2_elixir`.
