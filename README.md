@@ -16,7 +16,7 @@ Two ports (`Hasher`, `TokenStore`) and the logic that sits on top of them:
 | Sessions | `Sessions.start`, `Sessions.validate`, `Sessions.validate_deferred`, `Sessions.rotate`, `Sessions.end`, `Sessions.revoke_all`, `Sessions.is_fresh`, `Sessions.purge_expired` |
 | E-mail tokens | `issue_email_token`, `peek_email_token`, `consume_email_token` |
 | CSRF | `SessionState.csrf_token`, `csrf_verify` |
-| Errors | `Error`, `ErrorKind`, `kind_of` |
+| Errors | `Error`, `ErrorKind`, `kind_of`, `code_of` |
 
 ## What this is not
 
@@ -38,6 +38,25 @@ lookup := sessions.validate(cookie) or {
 }
 state := lookup.state or { return ctx.redirect('/log-in') }
 ```
+
+## Errors
+
+`ErrorKind` classifies a failure and `kind_of` reads it from any error. For a
+caller that keeps only an integer — a log line, a metric label, a wire code —
+`code_of` returns the numeric channel. authkit reserves `0..999` for its own
+kinds; a downstream layer starts at `code_application_base` (1000), so its codes
+never collide with a kind this module adds later:
+
+```v
+match authkit.code_of(err) {
+	int(authkit.ErrorKind.expired_token) { /* the link is stale */ }
+	authkit.code_application_base + 1 { /* the layer above: account locked */ }
+	else { /* unclassified */ }
+}
+```
+
+`Error.code()` returns the kind as an int, so a downstream error type joins the
+same channel by implementing `code() int` — V's `IError` already requires it.
 
 ## Install
 
