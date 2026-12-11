@@ -34,6 +34,8 @@ A single flow can be rerun on its own, for example `v run make.vsh test`. `check
   gate.
 - `test` — `v test .` with `@vlib` on the path. `v test .` is recursive and the only correct form;
   `v test ./...` is rejected (`Unrecognized test file '...'`).
+- `examples` — runs every `examples/*/main.v` with the module path, so an example that stops
+  compiling or running fails the gate.
 
 Two checks are deliberately outside the gate:
 
@@ -69,6 +71,10 @@ lives; no alias directory is needed.
 
 Because it is one flat package, tests reach private helpers directly. That is a convenience, not a
 licence: keep a helper private unless a consumer outside the package needs it.
+
+`examples/` is the one exception to the flat layout, and it is not a submodule: each directory is a
+separate `module main` that imports `authkit` and is compiled and run by the `examples` flow. It
+holds no library code.
 
 ## Formatting
 

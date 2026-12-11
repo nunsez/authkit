@@ -42,6 +42,11 @@ fn main() {
 		flow: cmd('v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', '.')
 	)
 	ctx.add_flow(
+		id:   'examples'
+		help: 'compile and run every example headless'
+		flow: examples
+	)
+	ctx.add_flow(
 		id:   'check'
 		help: 'the fast gate: no-thread-state, check-md, fmt, vet, test'
 		pre:  [
@@ -50,6 +55,7 @@ fn main() {
 			imp.FlowDep{ id: 'fmt' },
 			imp.FlowDep{ id: 'vet' },
 			imp.FlowDep{ id: 'test' },
+			imp.FlowDep{ id: 'examples' },
 		]
 		flow: fn (_ imp.Flow) ! {}
 	)
@@ -60,6 +66,14 @@ fn main() {
 fn cmd(args ...string) imp.FlowFn {
 	return fn [args] (_ imp.Flow) ! {
 		imp.system_args(args)!
+	}
+}
+
+// examples compiles and runs every example from the repository root, so an
+// example that stops compiling fails the gate instead of rotting.
+fn examples(_ imp.Flow) ! {
+	for path in os.walk_ext('${@VMODROOT}/examples', '.v') {
+		imp.system_args(['v', '-path', module_path, 'run', path])!
 	}
 }
 

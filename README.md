@@ -75,6 +75,20 @@ v install <git-url>
 
 Or drop the directory into `~/.vmodules/authkit` for local work.
 
+## Examples
+
+Runnable, headless programs live in `examples/`. `v run make.vsh examples`
+compiles and runs all of them, and the gate does the same on every change, so an
+example cannot silently stop working:
+
+- `examples/basic/` — memory store, session, CSRF check, logout.
+- `examples/sqlite/` — SQLite adapter, listing a user's sessions, a
+  context-scoped revocation that keeps a pending reset link.
+- `examples/email-token/` — issue, peek, consume, and the single-use failure.
+
+Each one is a separate `module main` that imports `authkit`; the flow passes the
+module path, so a local checkout works without `v install`.
+
 ## Ports
 
 `Hasher` is the password-hashing port. `Argon2Hasher` is the default
