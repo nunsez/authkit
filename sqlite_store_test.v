@@ -152,6 +152,20 @@ fn test_sqlite_store_delete_all_is_scoped_to_one_context() {
 	assert store.find(reset, reset_password_context)!.token != none, 'a rejected delete_all must not remove anything'
 }
 
+fn test_sqlite_store_counts_its_rows() {
+	// Both adapters expose the same observation, so a test that proves revocation
+	// does not depend on which store it runs against.
+	mut store, _ := new_test_sqlite_store()!
+	assert store.len()! == 0
+	store.insert(NewToken{
+		user_id:     '1'
+		value:       hash_token(random_token()!)
+		context:     session_context
+		inserted_at: now_iso(new_test_time(0))
+	})!
+	assert store.len()! == 1
+}
+
 fn test_sqlite_store_reports_its_capabilities() {
 	mut store, _ := new_test_sqlite_store()!
 	fresh := store.capabilities()

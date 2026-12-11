@@ -206,6 +206,17 @@ fn missing_column(table string, column string) IError {
 	})
 }
 
+// len reports how many rows the table holds. Tests use it to assert revocation.
+// Unlike MemoryStore.len it returns a result, because counting is a query that a
+// broken connection can fail.
+pub fn (s &SqliteStore) len() !int {
+	rows := s.db.exec('SELECT COUNT(*) AS count FROM ${s.table};') or { return failure(err) }
+	if rows.len == 0 {
+		return 0
+	}
+	return rows[0].get_int('count')
+}
+
 // find returns the row for a digest and a context, or an empty `MaybeToken` when
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.
