@@ -1,0 +1,203 @@
+module authkit
+
+import db.sqlite
+import json2
+
+// default_table is the table the SQLite adapter creates and queries.
+pub const default_table = 'auth_tokens'
+
+// SqliteStore is a TokenStore backed by a SQLite connection. The connection is
+// owned by the caller: the store never opens, closes or commits anything, so it
+// composes with whatever transaction the application is already in.
+pub struct SqliteStore {
+pub:
+	table string
+pub mut:
+	// columns holds the table's column names as reported by SQLite. The adapter
+	// uses it to write only the columns that exist, so it can also be pointed at
+	// a table created before expires_at or metadata were added.
+	columns []string
+mut:
+	db sqlite.DB
+}
+
+// new_sqlite_store wraps an existing connection. An empty table name selects
+// default_table.
+pub fn new_sqlite_store(db sqlite.DB, table string) !SqliteStore {
+	name := if table == '' { default_table } else { table }
+	if !valid_identifier(name) {
+		return IError(Error{
+			kind:   .store_failure
+			detail: 'invalid table name "${name}"'
+		})
+	}
+	mut store := SqliteStore{
+		table: name
+		db:    db
+	}
+	store.probe()
+	return store
+}
+
+// probe refreshes the column list. A missing table yields an empty list, which
+// is what a store looks like before create_table runs.
+fn (mut s SqliteStore) probe() {
+	s.columns = []
+	rows := s.db.exec('PRAGMA table_info(${s.table});') or { return }
+	for row in rows {
+		name := row.get_string('name')
+		if name != '' {
+			s.columns << name
+		}
+	}
+}
+
+// has_column reports whether the table has a column. A store whose table does not
+// exist yet assumes the full schema, so a missing table surfaces as an SQL error
+// instead of silently dropping expires_at.
+fn (s &SqliteStore) has_column(name string) bool {
+	return s.columns.len == 0 || name in s.columns
+}
+
+// valid_identifier keeps the configured table name from injecting SQL; the name
+// is configuration, not user input, but it is interpolated into every query.
+fn valid_identifier(name string) bool {
+	if name == '' || name.len > 64 {
+		return false
+	}
+	for i, ch in name {
+		if ch.is_letter() || ch == `_` {
+			continue
+		}
+		if i > 0 && ch.is_digit() {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// with_db returns a copy of the store bound to another connection, keeping the
+// probed column list. Pool-based applications build one store at startup and
+// rebind it to the connection they lease for a unit of work, so the schema probe
+// does not run on every request.
+pub fn (s &SqliteStore) with_db(db sqlite.DB) SqliteStore {
+	return SqliteStore{
+		table:   s.table
+		columns: s.columns.clone()
+		db:      db
+	}
+}
+
+// create_table creates the table and its indexes when they are missing.
+pub fn (mut s SqliteStore) create_table() ! {
+	s.db.exec('CREATE TABLE IF NOT EXISTS ${s.table} (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id TEXT NOT NULL,
+		token TEXT NOT NULL,
+		context TEXT NOT NULL,
+		sent_to TEXT,
+		authenticated_at TEXT,
+		inserted_at TEXT NOT NULL,
+		expires_at TEXT,
+		metadata TEXT
+	);')!
+	s.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ${s.table}_context_token_index ON ${s.table} (context, token);')!
+	s.db.exec('CREATE INDEX IF NOT EXISTS ${s.table}_user_id_index ON ${s.table} (user_id);')!
+	s.probe()
+}
+
+// insert writes a row, using only the columns the table has, so the store also
+// works against a table created before expires_at or metadata were added.
+pub fn (mut s SqliteStore) insert(t NewToken) ! {
+	// Only the columns the table actually has are written, so a store also works
+	// against a table created before expires_at or metadata were added.
+	mut columns := ['user_id', 'token', 'context', 'inserted_at']
+	mut values := [t.user_id, t.value, t.context, t.inserted_at]
+	if s.has_column('sent_to') {
+		columns << 'sent_to'
+		values << t.sent_to or { '' }
+	}
+	if s.has_column('authenticated_at') {
+		columns << 'authenticated_at'
+		values << t.authenticated_at or { '' }
+	}
+	if s.has_column('expires_at') {
+		columns << 'expires_at'
+		values << t.expires_at or { '' }
+	}
+	if s.has_column('metadata') && t.metadata.len > 0 {
+		columns << 'metadata'
+		values << json2.encode(t.metadata)
+	}
+	mut placeholders := []string{cap: columns.len}
+	for _ in columns {
+		placeholders << '?'
+	}
+	s.db.exec_param_many('INSERT INTO ${s.table}
+		(${columns.join(', ')})
+		VALUES (${placeholders.join(', ')});', values) or { return failure(err) }
+}
+
+// find returns the row for a digest and a context, or an empty `MaybeToken` when
+// no row matches. A failed query is an error: an outage must not look like a
+// missing token.
+pub fn (s &SqliteStore) find(value string, context string) !MaybeToken {
+	rows := s.db.exec_param_many('SELECT * FROM ${s.table} WHERE token = ? AND context = ? LIMIT 1;',
+		[value, context]) or { return failure(err) }
+	if rows.len == 0 {
+		return MaybeToken{}
+	}
+	return MaybeToken{
+		token: token_from_row(rows[0])
+	}
+}
+
+// delete removes the row for a digest and a context. A missing row is not an
+// error, which keeps logout idempotent.
+pub fn (mut s SqliteStore) delete(value string, context string) ! {
+	s.db.exec_param_many('DELETE FROM ${s.table} WHERE token = ? AND context = ?;', [
+		value,
+		context,
+	]) or { return failure(err) }
+}
+
+// delete_all removes every row of a user, across all contexts.
+pub fn (mut s SqliteStore) delete_all(user_id string) ! {
+	s.db.exec_param_many('DELETE FROM ${s.table} WHERE user_id = ?;', [user_id]) or {
+		return failure(err)
+	}
+}
+
+// delete_expired removes rows that expired before `before`. A row without a
+// recorded expiry compares its inserted_at.
+pub fn (mut s SqliteStore) delete_expired(before string) ! {
+	// A row without a recorded expiry expired when it was inserted.
+	s.db.exec_param_many('DELETE FROM ${s.table}
+		WHERE COALESCE(NULLIF(expires_at, \'\'), inserted_at) < ?;', [before]) or {
+		return failure(err)
+	}
+}
+
+fn token_from_row(row sqlite.Row) Token {
+	return Token{
+		id:               row.get_int('id')
+		user_id:          row.get_string('user_id')
+		value:            row.get_string('token')
+		context:          row.get_string('context')
+		sent_to:          opt_str(row.get_string('sent_to'))
+		authenticated_at: opt_str(row.get_string('authenticated_at'))
+		inserted_at:      row.get_string('inserted_at')
+		expires_at:       opt_str(row.get_string('expires_at'))
+		metadata:         decode_metadata(row.get_string('metadata'))
+	}
+}
+
+// decode_metadata reads the metadata column, tolerating a table that has no such
+// column and rows written before it existed.
+fn decode_metadata(raw string) map[string]string {
+	if raw == '' {
+		return map[string]string{}
+	}
+	return json2.decode[map[string]string](raw) or { map[string]string{} }
+}
