@@ -239,6 +239,10 @@ consumer that uses `MemoryStore` does not compile or link the SQLite driver. The
 module name is the directory name, which is why it is `sqlite_store` and not
 `sqlite` — that keeps it from colliding with `db.sqlite` in an import block.
 
+Both SQL adapters share column, metadata and identifier helpers through
+`authkit.sqlstore`. That package imports `authkit` and is imported only by the
+adapters; it is not part of the application API.
+
 `sqlite_store.SqliteStore.with_db` returns the same store bound to another
 connection, keeping the probed column list. Applications that lease a connection
 per unit of work build one store at startup and rebind it per request, so the

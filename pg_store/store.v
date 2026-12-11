@@ -1,8 +1,8 @@
 module pg_store
 
 import authkit
+import authkit.sqlstore
 import db.pg
-import json2
 import strconv
 
 // default_table is the table the adapter creates and queries.
@@ -28,7 +28,7 @@ mut:
 // new_store wraps an existing pool. An empty table name selects default_table.
 pub fn new_store(db &pg.DB, table string) !PgStore {
 	name := if table == '' { default_table } else { table }
-	if !valid_identifier(name) {
+	if !sqlstore.valid_identifier(name, 40) {
 		return IError(authkit.Error{
 			kind:   .store_failure
 			detail: 'invalid table name "${name}"'
@@ -89,49 +89,6 @@ fn (s &PgStore) has_column(name string) bool {
 	return s.columns.len == 0 || name in s.columns
 }
 
-// select_list is the column order every read uses, so a row can be parsed by
-// position. Only the columns the table has are selected.
-fn (s &PgStore) select_list() []string {
-	mut cols := ['id', 'user_id', 'token', 'context', 'inserted_at']
-	if s.has_column('sent_to') {
-		cols << 'sent_to'
-	}
-	if s.has_column('authenticated_at') {
-		cols << 'authenticated_at'
-	}
-	if s.has_column('expires_at') {
-		cols << 'expires_at'
-	}
-	if s.has_column('metadata') {
-		cols << 'metadata'
-	}
-	return cols
-}
-
-// valid_identifier keeps the configured table name from injecting SQL; the name
-// is configuration, not user input, but it is interpolated into every query.
-fn valid_identifier(name string) bool {
-	// PostgreSQL folds an unquoted identifier to lower case, and the index names
-	// append a suffix to the table name, so a name has to be lower case and short
-	// enough to leave room for that suffix inside PostgreSQL's 63-byte limit.
-	if name == '' || name.len > 40 {
-		return false
-	}
-	for i, ch in name {
-		if ch >= `A` && ch <= `Z` {
-			return false
-		}
-		if ch.is_letter() || ch == `_` {
-			continue
-		}
-		if i > 0 && ch.is_digit() {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 // with_db returns a copy of the store bound to another pool, keeping the probed
 // column list. Applications that build one store at startup and hand it to a
 // unit of work rebind it, so the catalog probe does not run on every request.
@@ -168,32 +125,16 @@ pub fn (mut s PgStore) create_table() ! {
 // works against a table created before expires_at or metadata were added. The
 // returned row carries the id PostgreSQL assigned to it.
 pub fn (mut s PgStore) insert(t authkit.NewToken) !authkit.Token {
-	cols := s.select_list()
-	mut columns := ['user_id', 'token', 'context', 'inserted_at']
-	mut values := [t.user_id, t.value, t.context, t.inserted_at]
-	if s.has_column('sent_to') {
-		columns << 'sent_to'
-		values << t.sent_to or { '' }
-	}
-	if s.has_column('authenticated_at') {
-		columns << 'authenticated_at'
-		values << t.authenticated_at or { '' }
-	}
-	if s.has_column('expires_at') {
-		columns << 'expires_at'
-		values << t.expires_at or { '' }
-	}
-	if s.has_column('metadata') && t.metadata.len > 0 {
-		columns << 'metadata'
-		values << json2.encode(t.metadata)
-	}
+	caps := s.capabilities()
+	cols := sqlstore.select_list(caps)
+	columns, values := sqlstore.insert_columns(t, caps)
 	rows := s.exec_params('INSERT INTO ${s.table}
 		(${columns.join(', ')})
 		VALUES (${placeholders(columns.len)}) RETURNING ${cols.join(', ')};', values) or {
-		return failure(err)
+		return sqlstore.failure(err)
 	}
 	if rows.len == 0 {
-		return failure(error('insert returned no row'))
+		return sqlstore.failure(error('insert returned no row'))
 	}
 	return token_from_row(rows[0], cols)
 }
@@ -202,9 +143,9 @@ pub fn (mut s PgStore) insert(t authkit.NewToken) !authkit.Token {
 // A missing row is none, not an error; two concurrent calls cannot both receive
 // the same row.
 pub fn (mut s PgStore) take(value string, context string) !authkit.MaybeToken {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := s.exec_params('DELETE FROM ${s.table} WHERE token = $1 AND context = $2 RETURNING ${cols.join(', ')};',
-		[value, context]) or { return failure(err) }
+		[value, context]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -221,31 +162,31 @@ pub fn (mut s PgStore) update(id int, patch authkit.TokenPatch) !authkit.MaybeTo
 	mut values := []string{}
 	if value := patch.expires_at {
 		if !s.has_column('expires_at') {
-			return missing_column(s.table, 'expires_at')
+			return sqlstore.missing_column(s.table, 'expires_at')
 		}
 		assignments << 'expires_at = $${values.len + 1}'
 		values << value
 	}
 	if value := patch.authenticated_at {
 		if !s.has_column('authenticated_at') {
-			return missing_column(s.table, 'authenticated_at')
+			return sqlstore.missing_column(s.table, 'authenticated_at')
 		}
 		assignments << 'authenticated_at = $${values.len + 1}'
 		values << value
 	}
 	if value := patch.metadata {
 		if !s.has_column('metadata') {
-			return missing_column(s.table, 'metadata')
+			return sqlstore.missing_column(s.table, 'metadata')
 		}
 		assignments << 'metadata = $${values.len + 1}'
-		values << json2.encode(value)
+		values << sqlstore.encode_metadata(value)
 	}
 	if assignments.len == 0 {
 		return s.find_by_id(id)!
 	}
 	values << id.str()
 	s.exec_params('UPDATE ${s.table} SET ${assignments.join(', ')} WHERE id = $${values.len};', values) or {
-		return failure(err)
+		return sqlstore.failure(err)
 	}
 	return s.find_by_id(id)!
 }
@@ -253,10 +194,10 @@ pub fn (mut s PgStore) update(id int, patch authkit.TokenPatch) !authkit.MaybeTo
 // find_by_id returns the row with this id. An update reads it back, so the caller
 // sees the stored state rather than the patch it asked for.
 fn (s &PgStore) find_by_id(id int) !authkit.MaybeToken {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := s.exec_params('SELECT ${cols.join(', ')} FROM ${s.table} WHERE id = $1 LIMIT 1;', [
 		id.str(),
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -265,18 +206,11 @@ fn (s &PgStore) find_by_id(id int) !authkit.MaybeToken {
 	}
 }
 
-fn missing_column(table string, column string) IError {
-	return IError(authkit.Error{
-		kind:   .store_failure
-		detail: 'table "${table}" has no ${column} column'
-	})
-}
-
 // len reports how many rows the table holds. Tests use it to assert revocation.
 // Unlike authkit.MemoryStore.len it returns a result, because counting is a query
 // that a broken pool can fail.
 pub fn (s &PgStore) len() !int {
-	rows := s.exec('SELECT COUNT(*) FROM ${s.table};') or { return failure(err) }
+	rows := s.exec('SELECT COUNT(*) FROM ${s.table};') or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return 0
 	}
@@ -287,9 +221,9 @@ pub fn (s &PgStore) len() !int {
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.
 pub fn (s &PgStore) find(value string, context string) !authkit.MaybeToken {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := s.exec_params('SELECT ${cols.join(', ')} FROM ${s.table}
-		WHERE token = $1 AND context = $2 LIMIT 1;', [value, context]) or { return failure(err) }
+		WHERE token = $1 AND context = $2 LIMIT 1;', [value, context]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -301,14 +235,14 @@ pub fn (s &PgStore) find(value string, context string) !authkit.MaybeToken {
 // list returns a user's rows, newest first. An empty context matches every
 // context, so the filter is optional rather than a separate query.
 pub fn (s &PgStore) list(user_id string, context string) ![]authkit.Token {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := if context == '' {
 		s.exec_params('SELECT ${cols.join(', ')} FROM ${s.table}
-			WHERE user_id = $1 ORDER BY id DESC;', [user_id]) or { return failure(err) }
+			WHERE user_id = $1 ORDER BY id DESC;', [user_id]) or { return sqlstore.failure(err) }
 	} else {
 		s.exec_params('SELECT ${cols.join(', ')} FROM ${s.table}
 			WHERE user_id = $1 AND context = $2 ORDER BY id DESC;', [user_id, context]) or {
-			return failure(err)
+			return sqlstore.failure(err)
 		}
 	}
 	mut out := []authkit.Token{cap: rows.len}
@@ -324,29 +258,24 @@ pub fn (mut s PgStore) delete(value string, context string) ! {
 	s.exec_params('DELETE FROM ${s.table} WHERE token = $1 AND context = $2;', [
 		value,
 		context,
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 }
 
 // delete_all removes a user's rows in one context and leaves the rest alone. An
 // empty context is rejected, because it would silently wipe every flow.
 pub fn (mut s PgStore) delete_all(user_id string, context string) ! {
-	require_context(context, 'delete_all')!
+	sqlstore.require_context(context, 'delete_all')!
 	s.exec_params('DELETE FROM ${s.table} WHERE user_id = $1 AND context = $2;', [
 		user_id,
 		context,
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 }
 
 // delete_expired removes rows that expired before `before`. A row without a
 // recorded expiry compares its inserted_at.
 pub fn (mut s PgStore) delete_expired(before string) ! {
-	// A row without a recorded expiry expired when it was inserted.
-	query := if s.has_column('expires_at') {
-		'DELETE FROM ${s.table} WHERE COALESCE(NULLIF(expires_at, \'\'), inserted_at) < $1;'
-	} else {
-		'DELETE FROM ${s.table} WHERE inserted_at < $1;'
-	}
-	s.exec_params(query, [before]) or { return failure(err) }
+	query := sqlstore.expired_query(s.table, s.has_column('expires_at'), '$1')
+	s.exec_params(query, [before]) or { return sqlstore.failure(err) }
 }
 
 // placeholders builds the `$1, $2, ...` list for an INSERT of n values.
@@ -370,11 +299,11 @@ fn token_from_row(row pg.Row, cols []string) authkit.Token {
 		user_id:          value_at(row, index, 'user_id')
 		value:            value_at(row, index, 'token')
 		context:          value_at(row, index, 'context')
-		sent_to:          opt_str(value_at(row, index, 'sent_to'))
-		authenticated_at: opt_str(value_at(row, index, 'authenticated_at'))
+		sent_to:          sqlstore.opt_str(value_at(row, index, 'sent_to'))
+		authenticated_at: sqlstore.opt_str(value_at(row, index, 'authenticated_at'))
 		inserted_at:      value_at(row, index, 'inserted_at')
-		expires_at:       opt_str(value_at(row, index, 'expires_at'))
-		metadata:         decode_metadata(value_at(row, index, 'metadata'))
+		expires_at:       sqlstore.opt_str(value_at(row, index, 'expires_at'))
+		metadata:         sqlstore.decode_metadata(value_at(row, index, 'metadata'))
 	}
 }
 
@@ -391,39 +320,4 @@ fn value_at(row pg.Row, index map[string]int, name string) string {
 // clamping to max_i64, which is what string.int() would do.
 fn int_value(s string) int {
 	return int(strconv.parse_int(s, 10, 64) or { 0 })
-}
-
-// decode_metadata reads the metadata column, tolerating a table that has no such
-// column and rows written before it existed.
-fn decode_metadata(raw string) map[string]string {
-	if raw == '' {
-		return map[string]string{}
-	}
-	return json2.decode[map[string]string](raw) or { map[string]string{} }
-}
-
-// opt_str converts an empty SQL text value into none.
-fn opt_str(s string) ?string {
-	return if s == '' { none } else { s }
-}
-
-// failure wraps a driver error into a store failure, which is the only error kind
-// an adapter reports. It mirrors authkit's own helper, which is private to that
-// package.
-fn failure(err IError) IError {
-	return IError(authkit.Error{
-		kind:   .store_failure
-		detail: err.msg()
-	})
-}
-
-// require_context rejects an empty context for an operation that writes. It
-// mirrors authkit's private helper; an adapter must enforce the same rule.
-fn require_context(context string, operation string) ! {
-	if context == '' {
-		return IError(authkit.Error{
-			kind:   .wrong_context
-			detail: '${operation} requires a context'
-		})
-	}
 }

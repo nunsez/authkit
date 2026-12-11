@@ -23,6 +23,7 @@ wrong and the invariants that are easy to break.
 | `ROADMAP.md` | the plan, the non-goals, the definition of done |
 | `CONTRIBUTING.md` | gate commands, formatting, tests, commits |
 | `store.v` | the port and the row types every adapter implements |
+| `sqlstore/` | shared SQL helpers both adapters use |
 | `sqlite_store/` | the SQLite adapter and its reference schema |
 | `pg_store/` | the PostgreSQL adapter and its reference schema |
 | `storetest/` | the store contract suite an adapter runs |
@@ -45,22 +46,25 @@ than copying it here.
 
 ## Architecture you must preserve
 
-- **Four packages, one import direction.** `authkit` at the root holds the ports, the policy and
-  `MemoryStore`; `sqlite_store/` is the SQLite adapter; `pg_store/` is the PostgreSQL adapter;
-  `storetest/` is the shared store contract suite and holds no library code. Imports point one way
-  only: an adapter imports `authkit`, and `authkit` never imports an adapter. That is what keeps
-  `db.sqlite` and `db.pg` out of a consumer that only uses the in-memory store. A submodule is
-  imported as `authkit.sqlite_store`, and its module name is the directory name.
+- **Five packages, one import direction.** `authkit` at the root holds the ports, the policy and
+  `MemoryStore`; `sqlstore/` holds the helpers both SQL adapters share; `sqlite_store/` is the
+  SQLite adapter; `pg_store/` is the PostgreSQL adapter; `storetest/` is the shared store contract
+  suite and holds no library code. Imports point one way only: an adapter imports `authkit` and
+  `authkit.sqlstore`, `sqlstore` imports `authkit`, and `authkit` never imports either. That is
+  what keeps `db.sqlite` and `db.pg` out of a consumer that only uses the in-memory store. A
+  submodule is imported as `authkit.sqlite_store`, and its module name is the directory name.
 - **The root package stays flat.** A new library file is another root file. Split into a package
-  only when a file pulls in a backend — a driver, a protocol. Give that file its own directory as
-  a submodule that imports `authkit`. `storetest` is the exception in the other direction: it is
-  a test-only package, imported by nobody, that runs the contract against every adapter.
+  only when a file pulls in a backend — a driver, a protocol — or when two adapters need the
+  same helper. A shared SQL helper belongs in `sqlstore`, which imports `authkit` and is imported
+  only by adapters. `storetest` is the exception in the other direction: it is a test-only
+  package, imported by nobody, that runs the contract against every adapter.
 - **Two interfaces, one callback port.** `Hasher` (password hashing), `TokenStore` (persistence)
   and `PasswordPolicy.breach_check` are the only extension points. Policy lives above them,
   storage below: a store never hashes, compares or decides.
 - **vlib only.** The root imports `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`,
-  `encoding.base64`, `json2`, `strconv`, `sync`, `time` and, in tests, `os`; `sqlite_store` adds
-  `db.sqlite`; `pg_store` adds `db.pg`. A new dependency needs the author's decision first.
+  `encoding.base64`, `json2`, `strconv`, `sync`, `time` and, in tests, `os`; `sqlstore` adds
+  `authkit` and `json2`; `sqlite_store` adds `db.sqlite`; `pg_store` adds `db.pg` and `strconv`. A
+  new dependency needs the author's decision first.
 - **Two channels, never merged.** A failure the caller must handle is an `Error` carrying an
   `ErrorKind`; absence is a value — `SessionLookup.miss` (`SessionMiss`), `MaybeToken.token`,
   `MaybeCredential.credential` or `MaybeUserId.user_id` being none. A malformed, expired or

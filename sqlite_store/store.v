@@ -1,8 +1,8 @@
 module sqlite_store
 
 import authkit
+import authkit.sqlstore
 import db.sqlite as driver
-import json2
 
 // default_table is the table the adapter creates and queries.
 pub const default_table = 'auth_tokens'
@@ -27,7 +27,7 @@ mut:
 // default_table.
 pub fn new_store(db driver.DB, table string) !SqliteStore {
 	name := if table == '' { default_table } else { table }
-	if !valid_identifier(name) {
+	if !sqlstore.valid_identifier(name, 64) {
 		return IError(authkit.Error{
 			kind:   .store_failure
 			detail: 'invalid table name "${name}"'
@@ -72,27 +72,6 @@ fn (s &SqliteStore) has_column(name string) bool {
 	return s.columns.len == 0 || name in s.columns
 }
 
-// valid_identifier keeps the configured table name from injecting SQL; the name
-// is configuration, not user input, but it is interpolated into every query.
-fn valid_identifier(name string) bool {
-	if name == '' || name.len > 64 {
-		return false
-	}
-	for i, ch in name {
-		if ch >= `A` && ch <= `Z` {
-			return false
-		}
-		if ch.is_letter() || ch == `_` {
-			continue
-		}
-		if i > 0 && ch.is_digit() {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 // with_db returns a copy of the store bound to another connection, keeping the
 // probed column list. Pool-based applications build one store at startup and
 // rebind it to the connection they lease for a unit of work, so the schema probe
@@ -130,51 +109,33 @@ pub fn (mut s SqliteStore) create_table() ! {
 // works against a table created before expires_at or metadata were added. The
 // returned row carries the id SQLite assigned to it.
 pub fn (mut s SqliteStore) insert(t authkit.NewToken) !authkit.Token {
-	// Only the columns the table actually has are written, so a store also works
-	// against a table created before expires_at or metadata were added.
-	mut columns := ['user_id', 'token', 'context', 'inserted_at']
-	mut values := [t.user_id, t.value, t.context, t.inserted_at]
-	if s.has_column('sent_to') {
-		columns << 'sent_to'
-		values << t.sent_to or { '' }
-	}
-	if s.has_column('authenticated_at') {
-		columns << 'authenticated_at'
-		values << t.authenticated_at or { '' }
-	}
-	if s.has_column('expires_at') {
-		columns << 'expires_at'
-		values << t.expires_at or { '' }
-	}
-	if s.has_column('metadata') && t.metadata.len > 0 {
-		columns << 'metadata'
-		values << json2.encode(t.metadata)
-	}
+	caps := s.capabilities()
+	columns, values := sqlstore.insert_columns(t, caps)
 	mut placeholders := []string{cap: columns.len}
 	for _ in columns {
 		placeholders << '?'
 	}
 	s.db.exec_param_many('INSERT INTO ${s.table}
 		(${columns.join(', ')})
-		VALUES (${placeholders.join(', ')});', values) or { return failure(err) }
+		VALUES (${placeholders.join(', ')});', values) or { return sqlstore.failure(err) }
 	return authkit.Token{
 		id:               int(s.db.last_insert_rowid())
 		user_id:          t.user_id
 		value:            t.value
 		context:          t.context
-		sent_to:          if s.has_column('sent_to') { opt_str(t.sent_to or { '' }) } else { none }
-		authenticated_at: if s.has_column('authenticated_at') {
-			opt_str(t.authenticated_at or { '' })
+		sent_to:          if caps.sent_to { sqlstore.opt_str(t.sent_to or { '' }) } else { none }
+		authenticated_at: if caps.authenticated_at {
+			sqlstore.opt_str(t.authenticated_at or { '' })
 		} else {
 			none
 		}
 		inserted_at:      t.inserted_at
-		expires_at:       if s.has_column('expires_at') {
-			opt_str(t.expires_at or { '' })
+		expires_at:       if caps.expires_at {
+			sqlstore.opt_str(t.expires_at or { '' })
 		} else {
 			none
 		}
-		metadata:         if s.has_column('metadata') && t.metadata.len > 0 {
+		metadata:         if caps.metadata && t.metadata.len > 0 {
 			t.metadata.clone()
 		} else {
 			map[string]string{}
@@ -187,7 +148,7 @@ pub fn (mut s SqliteStore) insert(t authkit.NewToken) !authkit.Token {
 // the same row.
 pub fn (mut s SqliteStore) take(value string, context string) !authkit.MaybeToken {
 	rows := s.db.exec_param_many('DELETE FROM ${s.table} WHERE token = ? AND context = ? RETURNING *;',
-		[value, context]) or { return failure(err) }
+		[value, context]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -204,61 +165,42 @@ pub fn (mut s SqliteStore) update(id int, patch authkit.TokenPatch) !authkit.May
 	mut values := []string{}
 	if value := patch.expires_at {
 		if !s.has_column('expires_at') {
-			return missing_column(s.table, 'expires_at')
+			return sqlstore.missing_column(s.table, 'expires_at')
 		}
 		assignments << 'expires_at = ?'
 		values << value
 	}
 	if value := patch.authenticated_at {
 		if !s.has_column('authenticated_at') {
-			return missing_column(s.table, 'authenticated_at')
+			return sqlstore.missing_column(s.table, 'authenticated_at')
 		}
 		assignments << 'authenticated_at = ?'
 		values << value
 	}
 	if value := patch.metadata {
 		if !s.has_column('metadata') {
-			return missing_column(s.table, 'metadata')
+			return sqlstore.missing_column(s.table, 'metadata')
 		}
 		assignments << 'metadata = ?'
-		values << json2.encode(value)
+		values << sqlstore.encode_metadata(value)
 	}
 	if assignments.len == 0 {
 		return s.find_by_id(id)!
 	}
 	values << id.str()
 	s.db.exec_param_many('UPDATE ${s.table} SET ${assignments.join(', ')} WHERE id = ?;', values) or {
-		return failure(err)
+		return sqlstore.failure(err)
 	}
 	return s.find_by_id(id)!
-}
-
-// select_list names only the columns this table has, so a query does not fetch
-// columns the adapter ignores.
-fn (s &SqliteStore) select_list() []string {
-	mut columns := ['id', 'user_id', 'token', 'context', 'inserted_at']
-	if s.has_column('sent_to') {
-		columns << 'sent_to'
-	}
-	if s.has_column('authenticated_at') {
-		columns << 'authenticated_at'
-	}
-	if s.has_column('expires_at') {
-		columns << 'expires_at'
-	}
-	if s.has_column('metadata') {
-		columns << 'metadata'
-	}
-	return columns
 }
 
 // find_by_id returns the row with this id. An update reads it back, so the caller
 // sees the stored state rather than the patch it asked for.
 fn (s &SqliteStore) find_by_id(id int) !authkit.MaybeToken {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE id = ? LIMIT 1;', [
 		id.str(),
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -267,18 +209,11 @@ fn (s &SqliteStore) find_by_id(id int) !authkit.MaybeToken {
 	}
 }
 
-fn missing_column(table string, column string) IError {
-	return IError(authkit.Error{
-		kind:   .store_failure
-		detail: 'table "${table}" has no ${column} column'
-	})
-}
-
 // len reports how many rows the table holds. Tests use it to assert revocation.
 // Unlike authkit.MemoryStore.len it returns a result, because counting is a query
 // that a broken connection can fail.
 pub fn (s &SqliteStore) len() !int {
-	rows := s.db.exec('SELECT COUNT(*) AS count FROM ${s.table};') or { return failure(err) }
+	rows := s.db.exec('SELECT COUNT(*) AS count FROM ${s.table};') or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return 0
 	}
@@ -289,9 +224,9 @@ pub fn (s &SqliteStore) len() !int {
 // no row matches. A failed query is an error: an outage must not look like a
 // missing token.
 pub fn (s &SqliteStore) find(value string, context string) !authkit.MaybeToken {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE token = ? AND context = ? LIMIT 1;',
-		[value, context]) or { return failure(err) }
+		[value, context]) or { return sqlstore.failure(err) }
 	if rows.len == 0 {
 		return authkit.MaybeToken{}
 	}
@@ -303,15 +238,15 @@ pub fn (s &SqliteStore) find(value string, context string) !authkit.MaybeToken {
 // list returns a user's rows, newest first. An empty context matches every
 // context, so the filter is optional rather than a separate query.
 pub fn (s &SqliteStore) list(user_id string, context string) ![]authkit.Token {
-	cols := s.select_list()
+	cols := sqlstore.select_list(s.capabilities())
 	rows := if context == '' {
 		s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table} WHERE user_id = ? ORDER BY id DESC;', [
 			user_id,
-		]) or { return failure(err) }
+		]) or { return sqlstore.failure(err) }
 	} else {
 		s.db.exec_param_many('SELECT ${cols.join(', ')} FROM ${s.table}
 			WHERE user_id = ? AND context = ? ORDER BY id DESC;', [user_id, context]) or {
-			return failure(err)
+			return sqlstore.failure(err)
 		}
 	}
 	mut out := []authkit.Token{cap: rows.len}
@@ -327,29 +262,24 @@ pub fn (mut s SqliteStore) delete(value string, context string) ! {
 	s.db.exec_param_many('DELETE FROM ${s.table} WHERE token = ? AND context = ?;', [
 		value,
 		context,
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 }
 
 // delete_all removes a user's rows in one context and leaves the rest alone. An
 // empty context is rejected, because it would silently wipe every flow.
 pub fn (mut s SqliteStore) delete_all(user_id string, context string) ! {
-	require_context(context, 'delete_all')!
+	sqlstore.require_context(context, 'delete_all')!
 	s.db.exec_param_many('DELETE FROM ${s.table} WHERE user_id = ? AND context = ?;', [
 		user_id,
 		context,
-	]) or { return failure(err) }
+	]) or { return sqlstore.failure(err) }
 }
 
 // delete_expired removes rows that expired before `before`. A row without a
 // recorded expiry compares its inserted_at.
 pub fn (mut s SqliteStore) delete_expired(before string) ! {
-	// A row without a recorded expiry expired when it was inserted.
-	query := if s.has_column('expires_at') {
-		"DELETE FROM ${s.table} WHERE COALESCE(NULLIF(expires_at, ''), inserted_at) < ?;"
-	} else {
-		'DELETE FROM ${s.table} WHERE inserted_at < ?;'
-	}
-	s.db.exec_param_many(query, [before]) or { return failure(err) }
+	query := sqlstore.expired_query(s.table, s.has_column('expires_at'), '?')
+	s.db.exec_param_many(query, [before]) or { return sqlstore.failure(err) }
 }
 
 fn token_from_row(row driver.Row) authkit.Token {
@@ -358,45 +288,10 @@ fn token_from_row(row driver.Row) authkit.Token {
 		user_id:          row.get_string('user_id')
 		value:            row.get_string('token')
 		context:          row.get_string('context')
-		sent_to:          opt_str(row.get_string('sent_to'))
-		authenticated_at: opt_str(row.get_string('authenticated_at'))
+		sent_to:          sqlstore.opt_str(row.get_string('sent_to'))
+		authenticated_at: sqlstore.opt_str(row.get_string('authenticated_at'))
 		inserted_at:      row.get_string('inserted_at')
-		expires_at:       opt_str(row.get_string('expires_at'))
-		metadata:         decode_metadata(row.get_string('metadata'))
-	}
-}
-
-// decode_metadata reads the metadata column, tolerating a table that has no such
-// column and rows written before it existed.
-fn decode_metadata(raw string) map[string]string {
-	if raw == '' {
-		return map[string]string{}
-	}
-	return json2.decode[map[string]string](raw) or { map[string]string{} }
-}
-
-// opt_str converts an empty SQL text value into none.
-fn opt_str(s string) ?string {
-	return if s == '' { none } else { s }
-}
-
-// failure wraps a driver error into a store failure, which is the only error kind
-// an adapter reports. It mirrors authkit's own helper, which is private to that
-// package.
-fn failure(err IError) IError {
-	return IError(authkit.Error{
-		kind:   .store_failure
-		detail: err.msg()
-	})
-}
-
-// require_context rejects an empty context for an operation that writes. It
-// mirrors authkit's private helper; an adapter must enforce the same rule.
-fn require_context(context string, operation string) ! {
-	if context == '' {
-		return IError(authkit.Error{
-			kind:   .wrong_context
-			detail: '${operation} requires a context'
-		})
+		expires_at:       sqlstore.opt_str(row.get_string('expires_at'))
+		metadata:         sqlstore.decode_metadata(row.get_string('metadata'))
 	}
 }

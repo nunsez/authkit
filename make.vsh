@@ -138,7 +138,7 @@ fn prod_test_flow(_ imp.Flow) ! {
 
 // docs renders every package, because the adapter is a package of its own.
 fn docs(_ imp.Flow) ! {
-	for package in ['.', 'sqlite_store', 'pg_store'] {
+	for package in ['.', 'sqlstore', 'sqlite_store', 'pg_store'] {
 		imp.system_args(['v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', package])!
 	}
 }

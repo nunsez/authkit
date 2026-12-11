@@ -12,10 +12,10 @@ defines the non-goals. This file is the process.
 - V 0.5.3 or newer (`v version`).
 - No dependencies. Every package imports only the V standard library: the root uses
   `crypto.argon2`, `crypto.rand`, `crypto.sha256`, `crypto.subtle`, `encoding.base64`, `json2`,
-  `sync`, `time`, plus `os` in tests; `sqlite_store` adds `db.sqlite`, and `pg_store` adds `db.pg`
-  and `strconv`. `db.pg` links libpq, so building `pg_store` needs the libpq development package
-  (`brew install libpq`, `libpq-dev`). A new dependency needs the author's decision before any code
-  is written.
+  `strconv`, `sync`, `time`, plus `os` in tests; `sqlstore` adds `authkit` and `json2`;
+  `sqlite_store` adds `db.sqlite`, and `pg_store` adds `db.pg` and `strconv`. `db.pg` links libpq,
+  so building `pg_store` needs the libpq development package (`brew install libpq`,
+  `libpq-dev`). A new dependency needs the author's decision before any code is written.
 
 ## Before you send a change
 
@@ -72,23 +72,27 @@ never by this package.
 
 ## Module layout
 
-`v.mod` says `name: 'authkit'`, and the repository is four packages:
+`v.mod` says `name: 'authkit'`, and the repository is five packages:
 
 - `authkit` at the root: the ports, the policy and `MemoryStore`. Sources are flat root files that
   say `module authkit`.
+- `sqlstore/`: shared SQL helpers, `module sqlstore`, imported as `authkit.sqlstore`. It imports
+  `authkit` and `json2`, and only adapters import it.
 - `sqlite_store/`: the SQLite adapter, `module sqlite_store`, imported as `authkit.sqlite_store`.
-  It imports `authkit` and `db.sqlite`.
+  It imports `authkit`, `authkit.sqlstore` and `db.sqlite`.
 - `pg_store/`: the PostgreSQL adapter, `module pg_store`, imported as `authkit.pg_store`. It imports
-  `authkit` and `db.pg`.
+  `authkit`, `authkit.sqlstore`, `db.pg` and `strconv`.
 - `storetest/`: the shared store contract suite, `module storetest`. It holds no library code, is
   imported by nobody, and is compiled only by `v test .`.
 
-Imports point one way: an adapter imports `authkit`, and `authkit` never imports an adapter. That
-keeps a driver out of a consumer that does not use it. A submodule's name is its directory name, so
-`authkit/sqlite_store/` is `authkit.sqlite_store`, not `authkit.sqlite_store.store`.
+Imports point one way: adapters import `authkit` and `authkit.sqlstore`, `sqlstore` imports
+`authkit`, and `authkit` never imports either. That keeps a driver out of a consumer that does not
+use it. A submodule's name is its directory name, so `authkit/sqlite_store/` is
+`authkit.sqlite_store`, not `authkit.sqlite_store.store`.
 
 A new file that belongs to the core is another root file. Split into a package only when a file
-pulls in a backend; put it in its own directory as a submodule and give it the contract suite.
+pulls in a backend or two adapters need the same helper; put it in its own directory as a submodule.
+Shared SQL helpers belong in `sqlstore`; backend-specific code stays in the adapter.
 
 Because a package is flat, its tests reach private helpers directly. That is a convenience, not a
 licence: keep a helper private unless a consumer outside the package needs it.
@@ -194,7 +198,8 @@ A change touching any of these needs a test that fails without it:
 - New behaviour needs a test; a test must assert something meaningful. If the test still passes with
   the change reverted, it is not testing the change.
 - Tests live next to the sources as `<file>_test.v`, in the package's own module (`module authkit`,
-  `module sqlite_store`, `module storetest`); `v test .` is recursive and picks them all up.
+  `module sqlstore`, `module sqlite_store`, `module pg_store`, `module storetest`); `v test .` is
+  recursive and picks them all up.
 - Deterministic time: a session test injects a clock through `new_sessions_with_clock` and a fixed
   `test_start` constant; the free functions take `now` as an argument. Tests never read the real
   clock, and no test sleeps.
